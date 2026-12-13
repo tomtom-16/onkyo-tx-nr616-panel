@@ -1617,7 +1617,7 @@ def build_html(language=DEFAULT_LANGUAGE):
 
 def main():
     global STATE, MEDIA_ROOT, HTTP_MEDIA_PORT
-    parser = argparse.ArgumentParser(description="Panel WWW do amplitunerów Onkyo")
+    parser = argparse.ArgumentParser(description="Web control panel for Onkyo receivers")
     parser.add_argument("--host", default=load_config().get("host", DEFAULT_HOST))
     parser.add_argument("--media", default=os.getcwd())
     parser.add_argument("--ui-port", type=int, default=HTTP_UI_PORT)
@@ -1628,7 +1628,7 @@ def main():
     HTTP_MEDIA_PORT = args.media_port
     MEDIA_ROOT = os.path.abspath(args.media)
     if not os.path.isdir(MEDIA_ROOT):
-        sys.exit(f"Nie ma folderu: {MEDIA_ROOT}")
+        sys.exit(f"Not a folder: {MEDIA_ROOT}")
 
     start_http_server(MEDIA_ROOT, args.bind, args.media_port)
     STATE = StateStore(args.host, MEDIA_ROOT)
@@ -1636,14 +1636,15 @@ def main():
     server = ThreadingHTTPServer((args.bind, args.ui_port), Handler)
     server.daemon_threads = True
     ip = local_ip_towards(args.host)
-    print(f"Amplituner: {args.host}")
-    print(f"Panel: http://127.0.0.1:{args.ui_port}/ (w sieci: http://{ip}:{args.ui_port}/)")
-    print(f"Pliki (DLNA): http://{ip}:{args.media_port}/ folder: {MEDIA_ROOT}")
-    print("Ctrl+C aby zatrzymac.")
+    print(f"Receiver: {args.host}")
+    print(f"Panel: http://127.0.0.1:{args.ui_port}/ (LAN: http://{ip}:{args.ui_port}/)")
+    print(f"DLNA media server: http://{ip}:{args.media_port}/")
+    print(f"Media folder: {MEDIA_ROOT}")
+    print("Ctrl+C to stop.")
     try:
         server.serve_forever()
     except KeyboardInterrupt:
-        print("\nKoniec.")
+        print("\nStopped.")
     finally:
         server.server_close()
         STATE.link.close()

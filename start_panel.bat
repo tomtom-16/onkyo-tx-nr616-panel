@@ -1,8 +1,8 @@
 @echo off
 rem ============================================================
 rem  Onkyo TX-NR616 panel - launcher for Windows
-rem  Usage:  start_panel.bat [IP-amplitunera]
-rem  Default IP: 192.168.1.34 (zmien w config.json albo podaj argument)
+rem  Usage:  start_panel.bat [receiver-IP]
+rem  Default IP: 192.168.1.34 (pass an argument to override)
 rem ============================================================
 setlocal
 cd /d "%~dp0"
@@ -13,7 +13,7 @@ if not exist "%MEDIA%" mkdir "%MEDIA%"
 
 where python >nul 2>nul
 if errorlevel 1 (
-  echo Nie znaleziono python w PATH. Zainstaluj Python 3.8+ albo popraw sciezke.
+  echo Python was not found on PATH. Install Python 3.8 or later, or update your PATH.
   pause
   exit /b 1
 )

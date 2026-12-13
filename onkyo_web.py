@@ -77,6 +77,7 @@ WEB_MESSAGES = {
     ),
     "now_playing": ("Now playing", "Teraz odtwarzane", "Lecture en cours"),
     "cinema_filter": ("Cinema Filter", "Filtr kinowy", "Filtre cinéma"),
+    "music_optimizer": ("Music Optimizer", "Music Optimizer", "Music Optimizer"),
     "dlna_cast": ("DLNA casting", "Przesyłanie DLNA", "Diffusion DLNA"),
     "cast_url_button": ("Cast stream", "Odtwórz strumień", "Diffuser le flux"),
     "connection": ("Connection", "Połączenie", "Connexion"),
@@ -221,6 +222,11 @@ WEB_MESSAGES = {
         "Tryb odsłuchu jest teraz niedostępny.",
         "Mode d’écoute indisponible actuellement.",
     ),
+    "music_optimizer_unavailable": (
+        "Music Optimizer is unavailable right now.",
+        "Music Optimizer jest teraz niedostępny.",
+        "Music Optimizer est indisponible actuellement.",
+    ),
     "host_required": ("Enter an IP address.", "Podaj adres IP.", "Saisissez une adresse IP."),
     "no_cast_target": (
         "Choose a file or enter a stream URL.",
@@ -308,7 +314,7 @@ DISPLAY_CHOICES = {
 
 # kody odpytywane cyklicznie (tylko te, ktore ten egzemplarz obsluguje)
 QUERY_CODES = [
-    "PWR", "AMT", "MVL", "SLI", "LMD", "RAS", "HDO", "DIM", "SLP", "DIF",
+    "PWR", "AMT", "MVL", "SLI", "LMD", "MOT", "RAS", "HDO", "DIM", "SLP", "DIF",
     "TFR", "SWL", "CTL", "TUN", "PRS",
     "ZPW", "ZVL", "ZMT", "SLZ", "PRZ", "TUZ",
     "PW3", "VL3", "MT3", "SL3",
@@ -480,9 +486,10 @@ def discover_devices(host_hint):
     return devices
 
 
-FAST_CODES = ["PWR", "MVL", "AMT", "SLI", "LMD", "IFA"]
+FAST_CODES = ["PWR", "MVL", "AMT", "SLI", "LMD", "IFA", "MOT"]
 FULL_CODES = [code for code in QUERY_CODES if code not in FAST_CODES]
-PROTECTED_FIELDS = ("power", "volume", "mute", "input", "mode")
+PROTECTED_FIELDS = ("power", "volume", "mute", "input", "mode", "music_optimizer")
+MUSIC_OPTIMIZER_CONTEXT = ("power", "input", "mode")
 
 def optimistic_fields(command):
     """Pola stanu, ktore mozna ustawic natychmiast po wyslaniu komendy."""
@@ -796,6 +803,15 @@ class StateStore:
                 z3[key] = values[code]
         state["z3"] = z3
 
+    def _apply_music_optimizer(self, state, values):
+        if state.get("power") == "00" or state.get("mode") in ("01", "11"):
+            state["music_optimizer"] = None
+        elif "MOT" in values:
+            value = values["MOT"]
+            state["music_optimizer"] = value if value in ("00", "01") else None
+        elif any(state.get(field) != self.data.get(field) for field in MUSIC_OPTIMIZER_CONTEXT):
+            state["music_optimizer"] = None
+
     def _apply_audio(self, state, values):
         if state.get("power") == "00":
             state["audio"] = None
@@ -879,12 +895,23 @@ class StateStore:
                 self.last_seen = now
             state["last_seen"] = self.last_seen
             self._apply(state, values)
+            optimizer_values = values
+            optimizer_changed_since_poll = False
             for field, (value, stamp) in list(self.recent.items()):
                 if stamp > start:
-                    state[field] = value
+                    if field == "music_optimizer":
+                        optimizer_changed_since_poll = True
+                    else:
+                        if field in MUSIC_OPTIMIZER_CONTEXT and state.get(field) != value:
+                            optimizer_values = {}
+                        state[field] = value
                 if now - stamp > 6:
                     self.recent.pop(field, None)
             self._apply_audio(state, values)
+            if optimizer_changed_since_poll and all(
+                    state.get(field) == self.data.get(field) for field in MUSIC_OPTIMIZER_CONTEXT):
+                optimizer_values = {}
+            self._apply_music_optimizer(state, optimizer_values)
             state["files"] = files_list
             if cast_update is not None:
                 state["cast"] = cast_update
@@ -910,6 +937,7 @@ class StateStore:
                 if field in PROTECTED_FIELDS:
                     self.recent[field] = (value, stamp)
             self._apply_audio(state, {})
+            self._apply_music_optimizer(state, {})
             state["online"] = True
             state["ok"] = True
             state["ts"] = stamp
@@ -917,7 +945,7 @@ class StateStore:
             self.last_seen = stamp
             self.data = state
 
-    def patch(self, messages):
+    def patch(self, messages, *, command_link=None):
         """Natychmiast aktualizuje cache na podstawie echo odpowiedzi urzadzenia."""
         if not messages:
             return
@@ -929,10 +957,13 @@ class StateStore:
         if not values:
             return
         with self.lock:
+            if command_link is not None and command_link is not self.cmd_link:
+                return
             state = dict(self.data)
             before = {field: state.get(field) for field in PROTECTED_FIELDS}
             self._apply(state, values)
             self._apply_audio(state, values)
+            self._apply_music_optimizer(state, values)
             stamp = time.time()
             for field in PROTECTED_FIELDS:
                 if state.get(field) != before.get(field):
@@ -1014,26 +1045,32 @@ class Handler(BaseHTTPRequestHandler):
             command = str(payload.get("cmd", "")).strip().upper()
             if not re.fullmatch(r"[A-Z0-9]{3}[0-9A-Za-z+\-]{0,10}", command):
                 raise WebError("invalid_command", WEB_MESSAGES)
-            mode_command = re.fullmatch(r"LMD[0-9A-F]{2}", command)
+            confirmation = {
+                "LMD": (r"LMD[0-9A-F]{2}", "mode_unavailable"),
+                "MOT": (r"MOT0[01]", "music_optimizer_unavailable"),
+            }.get(command[:3])
+            confirmed_command = confirmation and re.fullmatch(confirmation[0], command)
             link = STATE.cmd_link
             try:
                 with link.lock:
                     replies = link.send(command)
-                    if mode_command and command not in replies:
-                        mode = link.batch(["LMD"]).get("LMD")
-                        if mode:
-                            replies.append("LMD" + mode)
+                    if confirmed_command and command not in replies:
+                        code = command[:3]
+                        value = link.batch([code]).get(code)
+                        if value:
+                            replies.append(code + value)
             except OSError as exc:
                 key = "wake_failed" if command.startswith("PWR") and command != "PWRQSTN" else "receiver_offline"
                 raise WebError(key, WEB_MESSAGES) from exc
-            if mode_command:
-                # The receiver may acknowledge a refused selection with N/A or the previous mode.
+            if confirmed_command:
+                code = command[:3]
                 confirmed = next((item for item in reversed(replies)
-                                  if re.fullmatch(r"LMD[0-9A-F]{2}", item)), None)
+                                  if re.fullmatch(confirmation[0], item)
+                                  or (code == "MOT" and item == "MOTN/A")), None)
                 if confirmed:
-                    STATE.patch([confirmed])
+                    STATE.patch([confirmed], command_link=link)
                 if confirmed != command:
-                    key = "mode_unavailable" if confirmed or "LMDN/A" in replies else "no_reply"
+                    key = confirmation[1] if confirmed or code + "N/A" in replies else "no_reply"
                     raise WebError(key, WEB_MESSAGES, command=command)
                 return {"ok": True, "command": command, "replies": replies[-4:]}
             STATE.patch(replies)
@@ -1136,6 +1173,7 @@ button{background:#212b37;color:var(--tx);border:1px solid #334153;border-radius
 button:hover{border-color:var(--acc)}
 button.on{background:#123a4d;border-color:var(--acc);color:#c9ecff}
 button.ghost{background:transparent}
+#btnMusicOptimizer:disabled{color:var(--mut);border-color:#334153;cursor:default}
 select,input[type=text],input[type=number]{background:#0f141b;color:var(--tx);border:1px solid #334153;border-radius:8px;padding:7px 9px;font-size:13px;max-width:100%}
 input[type=range]{width:100%;accent-color:var(--acc)}
 .val{font-variant-numeric:tabular-nums;color:var(--acc);font-weight:600;min-width:64px;text-align:right}
@@ -1207,7 +1245,8 @@ pre{background:#0a0e13;border:1px solid #222c38;border-radius:8px;padding:10px;f
       <h2>{{now_playing}}</h2>
       <div class="mut" id="audioInfo">-</div>
       <div class="row"><label for="selMode">{{listening_mode}}</label><select id="selMode"></select></div>
-      <div class="row"><button id="btnCinema">{{cinema_filter}}</button></div>
+      <div class="row"><button id="btnCinema">{{cinema_filter}}</button>
+        <button id="btnMusicOptimizer" type="button" aria-pressed="false" hidden disabled>{{music_optimizer}}</button></div>
       <div class="row"><span class="mut" id="castInfo">-</span></div>
     </section>
 
@@ -1485,6 +1524,13 @@ function render(s) {
   if (s.center_level != null) { $("center").value = s.center_level; $("centerTxt").textContent = (s.center_level > 0 ? "+" : "") + s.center_level + " dB"; }
   $("btnMute").className = s.mute === "01" ? "on" : "";
   $("btnCinema").className = s.cinema_filter === "01" ? "on" : "";
+  const musicOptimizer = $("btnMusicOptimizer");
+  const optimizerKnown = ["00", "01"].includes(s.music_optimizer);
+  const optimizerOn = s.music_optimizer === "01";
+  musicOptimizer.hidden = !optimizerKnown && !/\bTX-NR686\b/i.test(model || "");
+  musicOptimizer.disabled = !online || s.power !== "01" || !optimizerKnown;
+  musicOptimizer.classList.toggle("on", optimizerOn && !musicOptimizer.disabled);
+  musicOptimizer.setAttribute("aria-pressed", String(optimizerOn && !musicOptimizer.disabled));
   sourceButtons.forEach((b) => b.classList.toggle("on", b.dataset.code === s.input));
   fillSelect($("selInput"), inputItems, s.input);
   fillSelect($("selHdmi"), hdmiItems, s.hdmi_out);
@@ -1592,6 +1638,7 @@ $("selMode").onchange = async (e) => {
 };
 $("selHdmi").onchange = (e) => cmd("HDO" + e.target.value);
 $("btnCinema").onclick = () => cmd(state.cinema_filter === "01" ? "RAS00" : "RAS01");
+$("btnMusicOptimizer").onclick = () => cmd(state.music_optimizer === "01" ? "MOT00" : "MOT01");
 $("btnDimmer").onclick = () => cmd("DIM" + (state.dimmer === "00" ? "01" : "00"));
 $("bass").onchange = (e) => cmd("TFRB" + toneFmt(e.target.value));
 $("treble").onchange = (e) => cmd("TFRT" + toneFmt(e.target.value));

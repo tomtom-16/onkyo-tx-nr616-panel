@@ -25,11 +25,16 @@ Requires Python 3.8+ (standard library only).
 """
 
 import argparse
+import base64
+import hashlib
+import hmac
+import ipaddress
 import json
 import mimetypes
 import os
 import re
 import socket
+import select
 import struct
 import sys
 import threading
@@ -99,6 +104,11 @@ MIME = {
 }
 
 
+def media_type(path):
+    content_type = MIME.get(os.path.splitext(path)[1].lower()) or mimetypes.guess_type(path)[0]
+    return content_type if content_type and content_type.startswith("audio/") else None
+
+
 # ---------------------------------------------------------------- eISCP ----
 
 def eiscp_packet(command):
@@ -108,95 +118,207 @@ def eiscp_packet(command):
     return struct.pack(">4sIIB3x", b"ISCP", 16, len(payload), 1) + payload
 
 
+class EiscpFrames:
+    """Incrementally decode eISCP frames from a TCP stream."""
+
+    def __init__(self):
+        self.buffer = bytearray()
+
+    def feed(self, chunk):
+        self.buffer.extend(chunk)
+        messages = []
+        while True:
+            start = self.buffer.find(b"ISCP")
+            if start < 0:
+                del self.buffer[:-3]
+                break
+            if start:
+                del self.buffer[:start]
+            if len(self.buffer) < 16:
+                break
+            header_size, size, version = struct.unpack_from(">IIB", self.buffer, 4)
+            if header_size != 16 or version != 1 or not 1 <= size <= 65536:
+                del self.buffer[:4]
+                continue
+            end = header_size + size
+            if len(self.buffer) < end:
+                break
+            payload = self.buffer[header_size:end].decode("ascii", "replace")
+            del self.buffer[:end]
+            for line in payload.splitlines():
+                line = line.strip("\x1a ")
+                if re.match(r"!1[A-Z0-9]{3}", line):
+                    messages.append(line[2:])
+        return messages
+
+
 class Eiscp:
-    """Minimal eISCP client."""
+    """Minimal eISCP client for one-off CLI commands."""
 
     def __init__(self, host, port=EISCP_PORT, timeout=3.0):
         self.host, self.port, self.timeout = host, port, timeout
 
-    def command(self, command):
-        """Send one command, return list of reply strings (without the !1 prefix)."""
-        sock = socket.create_connection((self.host, self.port), self.timeout)
-        sock.settimeout(self.timeout)
-        replies = []
-        try:
-            sock.sendall(eiscp_packet(command))
-            buffer = b""
-            deadline = time.time() + self.timeout
-            while time.time() < deadline:
+    def _exchange(self, commands):
+        with socket.create_connection((self.host, self.port), self.timeout) as sock:
+            pending = {command[:3] for command in commands}
+            for index, command in enumerate(commands):
+                if index:
+                    time.sleep(0.12)
+                sock.sendall(eiscp_packet(command))
+            frames = EiscpFrames()
+            replies = []
+            deadline = time.monotonic() + self.timeout
+            while pending:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    break
+                sock.settimeout(remaining)
                 try:
                     chunk = sock.recv(4096)
                 except socket.timeout:
                     break
                 if not chunk:
                     break
-                buffer += chunk
-                while True:
-                    start = buffer.find(b"ISCP")
-                    if start < 0 or len(buffer) < start + 16:
-                        break
-                    size = struct.unpack(">I", buffer[start + 8:start + 12])[0]
-                    end = start + 16 + size
-                    if len(buffer) < end:
-                        break
-                    payload = buffer[start + 16:end].decode("ascii", "replace")
-                    buffer = buffer[end:]
-                    for line in payload.split("\r\n"):
-                        line = line.strip("\x1a\r\n ")
-                        if line.startswith("!1"):
-                            line = line[2:]
-                        if line:
-                            replies.append(line)
+                for message in frames.feed(chunk):
+                    replies.append(message)
+                    pending.discard(message[:3])
             return replies
-        finally:
-            sock.close()
+
+    def command(self, command):
+        """Send a command and listen until a matching response or the timeout."""
+        return self._exchange([command])
 
     def query(self, code):
-        replies = self.command(code + "QSTN")
-        for reply in replies:
-            if reply.startswith(code):
-                return reply[len(code):]
-        return None
+        return self.query_many([code]).get(code)
 
     def query_many(self, codes):
-        """Query several values on ONE connection (receiver dislikes rapid reconnects)."""
-        sock = socket.create_connection((self.host, self.port), self.timeout)
-        sock.settimeout(self.timeout)
-        results = {}
+        codes = list(codes)
+        requested = set(codes)
+        return {reply[:3]: reply[3:] for reply in self._exchange([code + "QSTN" for code in codes])
+                if reply[:3] in requested}
+
+
+class LiveEiscp:
+    """Persistent eISCP stream, retired when the selected receiver changes."""
+
+    def __init__(self, host, port=EISCP_PORT, timeout=3.0):
+        self.host, self.port, self.timeout = host, port, timeout
+        self.sock = None
+        self.frames = EiscpFrames()
+        self.lock = threading.RLock()
+        self.retired = False
+
+    def _connect(self):
+        if self.retired:
+            raise ConnectionError("Receiver link was retired")
+        if self.sock is None:
+            self.sock = socket.create_connection((self.host, self.port), self.timeout)
+            self.frames = EiscpFrames()
+
+    def close(self):
+        with self.lock:
+            if self.sock is not None:
+                self.sock.close()
+                self.sock = None
+
+    def retire(self):
+        with self.lock:
+            self.retired = True
+            self.close()
+
+    def _receive(self, deadline):
+        remaining = deadline - time.monotonic()
+        if remaining <= 0 or self.sock is None:
+            return None
         try:
-            for code in codes:
-                sock.sendall(eiscp_packet(code + "QSTN"))
-                time.sleep(0.12)
-            buffer = b""
-            deadline = time.time() + self.timeout
-            while time.time() < deadline:
+            self.sock.settimeout(remaining)
+            chunk = self.sock.recv(4096)
+            if chunk:
+                return self.frames.feed(chunk)
+        except socket.timeout:
+            return None
+        except OSError:
+            pass
+        self.close()
+        return None
+
+    def listen(self, seconds=0.5):
+        with self.lock:
+            self._connect()
+            messages = []
+            deadline = time.monotonic() + seconds
+            while True:
+                batch = self._receive(deadline)
+                if batch is None:
+                    return messages
+                messages.extend(batch)
+
+    def batch(self, codes, *, broadcasts=False):
+        with self.lock:
+            self._connect()
+            result = {}
+            pending = set(codes)
+            for _attempt in range(2):
                 try:
-                    chunk = sock.recv(4096)
-                except socket.timeout:
-                    break
-                if not chunk:
-                    break
-                buffer += chunk
-                while True:
-                    start = buffer.find(b"ISCP")
-                    if start < 0 or len(buffer) < start + 16:
+                    self.sock.settimeout(0.35)
+                    for code in codes:
+                        if code in pending:
+                            self.sock.sendall(eiscp_packet(code + "QSTN"))
+                            time.sleep(0.04)
+                except OSError:
+                    self.close()
+                    return result
+                deadline = time.monotonic() + 0.7
+                while pending:
+                    messages = self._receive(deadline)
+                    if messages is None:
                         break
-                    size = struct.unpack(">I", buffer[start + 8:start + 12])[0]
-                    end = start + 16 + size
-                    if len(buffer) < end:
-                        break
-                    payload = buffer[start + 16:end].decode("ascii", "replace")
-                    buffer = buffer[end:]
-                    for line in payload.split("\r\n"):
-                        line = line.strip("\x1a\r\n ")
-                        if line.startswith("!1"):
-                            line = line[2:]
-                        for code in codes:
-                            if line.startswith(code):
-                                results[code] = line[len(code):]
-            return results
-        finally:
-            sock.close()
+                    for message in messages:
+                        code = message[:3]
+                        if broadcasts or code in codes:
+                            result[code] = message[3:]
+                            pending.discard(code)
+                if not pending or self.sock is None:
+                    break
+            return result
+
+    def _discard_command_backlog(self):
+        for _ in range(16):
+            try:
+                readable, _, _ = select.select([self.sock], [], [], 0)
+                if not readable:
+                    return
+                chunk = self.sock.recv(4096)
+            except OSError:
+                break
+            if not chunk:
+                break
+            self.frames.feed(chunk)
+        else:
+            return
+        self.close()
+
+    def send(self, command, wait=0.8):
+        with self.lock:
+            if self.sock is not None:
+                self._discard_command_backlog()
+            self._connect()
+            try:
+                self.sock.settimeout(0.35)
+                self.sock.sendall(eiscp_packet(command))
+            except OSError:
+                self.close()
+                raise
+            replies = []
+            expected = command[:3]
+            deadline = time.monotonic() + wait
+            while True:
+                batch = self._receive(deadline)
+                if batch is None:
+                    return replies
+                replies.extend(batch)
+                if any(item.startswith(expected) for item in batch):
+                    return replies
 
 
 # ------------------------------------------------------------------ UPnP ----
@@ -218,10 +340,10 @@ def soap(host, control_url, service, action, args_xml="", timeout=3.0):
         },
     )
     try:
-        with urllib.request.urlopen(request, timeout=timeout) as response:
-            return response.read().decode("utf-8", "replace")
+        return receiver_http(request, timeout)
     except urllib.error.HTTPError as error:
-        detail = error.read().decode("utf-8", "replace")
+        with error:
+            detail = error.read(16384).decode("utf-8", "replace")
         code = re.search(r"<errorCode>(.*?)</errorCode>", detail)
         text = re.search(r"<errorDescription>(.*?)</errorDescription>", detail)
         raise WebError(
@@ -229,6 +351,23 @@ def soap(host, control_url, service, action, args_xml="", timeout=3.0):
             code=code.group(1) if code else "?",
             detail=text.group(1) if text else error.reason,
         ) from None
+
+
+class ReceiverRedirectHandler(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+RECEIVER_HTTP = urllib.request.build_opener(urllib.request.ProxyHandler({}), ReceiverRedirectHandler())
+
+
+def receiver_http(request, timeout):
+    limit = 512 * 1024
+    with RECEIVER_HTTP.open(request, timeout=timeout) as response:
+        body = response.read(limit + 1)
+    if len(body) > limit:
+        raise OSError("Receiver HTTP response is too large")
+    return body.decode("utf-8", "replace")
 
 
 def extract(xml, tag):
@@ -253,10 +392,7 @@ class Renderer:
 
     def _discover(self):
         try:
-            with urllib.request.urlopen(
-                f"http://{self.host}:{UPNP_PORT}/upnp_descriptor_0", timeout=4
-            ) as response:
-                xml = response.read().decode("utf-8", "replace")
+            xml = receiver_http(f"http://{self.host}:{UPNP_PORT}/upnp_descriptor_0", 4)
             self.model = receiver_description(xml)["model"]
             for block in re.findall(r"<service>(.*?)</service>", xml, re.S):
                 service_type = extract(block, "serviceType")
@@ -366,72 +502,201 @@ class Renderer:
 
 # ----------------------------------------------------------- HTTP server ----
 
+class MediaLibrary:
+    def __init__(self, root, interval=10):
+        self.root = root
+        self.interval = interval
+        self.lock = threading.Lock()
+        self.next_scan = 0
+        self.body = b""
+        self.etag = ""
+
+    def listing(self):
+        with self.lock:
+            if time.monotonic() >= self.next_scan:
+                files = []
+                for directory, _, filenames in os.walk(self.root):
+                    for name in filenames:
+                        if os.path.splitext(name)[1].lower() in MIME:
+                            path = os.path.relpath(os.path.join(directory, name), self.root)
+                            files.append(path.replace(os.sep, "/"))
+                self.body = json.dumps(sorted(files), ensure_ascii=True).encode("ascii")
+                self.etag = '"' + hashlib.sha256(self.body).hexdigest() + '"'
+                self.next_scan = time.monotonic() + self.interval
+            return self.body, self.etag
+
+
+class PanelHTTPHandler(BaseHTTPRequestHandler):
+    timeout = 10
+    max_body = 8192
+    library = None
+
+    def _send(self, body, content_type="application/json; charset=utf-8", code=200, page_language=None):
+        data = body.encode("utf-8")
+        self.send_response(code)
+        self.send_header("Content-Type", content_type)
+        self.send_header("Content-Length", str(len(data)))
+        self.send_header("Cache-Control", "no-store")
+        if page_language:
+            self.send_header("Set-Cookie", language_cookie(page_language))
+        self.end_headers()
+        self.wfile.write(data)
+
+    def _json(self, payload, code=200):
+        self._send(json.dumps(payload, ensure_ascii=False), code=code)
+
+    def log_message(self, fmt, *args):
+        pass
+
+    def authorized(self):
+        password = os.environ.get("ONKYO_PANEL_PASSWORD")
+        if not password:
+            return True
+        credentials = f'{os.environ.get("ONKYO_PANEL_USER", "onkyo")}:{password}'.encode()
+        expected = b"Basic " + base64.b64encode(credentials)
+        received = self.headers.get("Authorization", "").encode("latin-1")
+        if hmac.compare_digest(received, expected):
+            return True
+        self.send_response(401)
+        self.send_header("WWW-Authenticate", 'Basic realm="Onkyo", charset="UTF-8"')
+        self.send_header("Content-Length", "0")
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        return False
+
+    def json_body(self):
+        if self.headers.get("Sec-Fetch-Site") not in (None, "same-origin", "none"):
+            self.send_error(403)
+            return None
+        origin = self.headers.get("Origin")
+        if origin is not None:
+            host = self.headers.get("Host", "").lower()
+            if not host or origin.lower() not in ("http://" + host, "https://" + host):
+                self.send_error(403)
+                return None
+        if self.headers.get_content_type() != "application/json":
+            self.send_error(415)
+            return None
+        lengths = self.headers.get_all("Content-Length", [])
+        if (self.headers.get("Transfer-Encoding") or len(lengths) != 1
+                or not re.fullmatch(r"[0-9]+", lengths[0])):
+            self.send_error(400)
+            return None
+        if len(lengths[0]) > 10 or int(lengths[0]) > self.max_body:
+            self.send_error(413)
+            return None
+        try:
+            length = int(lengths[0])
+            raw = self.rfile.read(length)
+            if len(raw) != length:
+                raise ValueError("Incomplete request")
+            payload = json.loads(raw)
+            if not isinstance(payload, dict):
+                raise ValueError("Expected a JSON object")
+        except TimeoutError:
+            self.send_error(408)
+            return None
+        except (ValueError, RecursionError):
+            self.send_error(400)
+            return None
+        return payload
+
+    def send_library(self):
+        data, etag = self.library.listing()
+        unchanged = self.headers.get("If-None-Match") == etag
+        self.send_response(304 if unchanged else 200)
+        self.send_header("ETag", etag)
+        self.send_header("Cache-Control", "private, no-cache")
+        if not unchanged:
+            self.send_header("Content-Type", "application/json; charset=utf-8")
+            self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        if not unchanged:
+            self.wfile.write(data)
+
+
 class MediaHandler(BaseHTTPRequestHandler):
     server_version = "onkyo-cast/1.1.1"
     media_root = os.getcwd()
+    timeout = 30
+    allowed_networks = ()
 
     def _serve(self, with_body=True):
+        if self.allowed_networks:
+            client = ipaddress.ip_address(self.client_address[0])
+            if not any(client in network for network in self.allowed_networks):
+                self.send_error(403)
+                return
         raw_path = urllib.parse.urlparse(self.path).path
         rel = urllib.parse.unquote(raw_path).lstrip("/")
         root = os.path.realpath(self.media_root)
-        full = os.path.realpath(os.path.join(root, rel))
         try:
+            full = os.path.realpath(os.path.join(root, rel))
             if os.path.commonpath([root, full]) != root:
                 self.send_error(403)
                 return
         except ValueError:
             self.send_error(403)
             return
-        if not os.path.isfile(full):
+        mime_type = media_type(full)
+        if not mime_type or not os.path.isfile(full):
             print(f"[http] {self.client_address[0]} 404 {raw_path}")
             self.send_error(404)
             return
-        size = os.path.getsize(full)
-        mime = MIME.get(os.path.splitext(full)[1].lower()) or mimetypes.guess_type(full)[0] or "application/octet-stream"
-        rng = self.headers.get("Range")
+        try:
+            handle = open(full, "rb")
+        except OSError:
+            self.send_error(404)
+            return
+        with handle:
+            self._serve_file(handle, mime_type, with_body)
+
+    def _serve_file(self, handle, mime, with_body):
+        size = os.fstat(handle.fileno()).st_size
+        rng = self.headers.get("Range", "") if with_body else ""
+        unit, _, spec = rng.partition("=")
+        # A full response is valid when a client asks for multiple ranges.
+        partial = unit.lower() == "bytes" and "," not in spec and not self.headers.get("If-Range")
         start, end = 0, size - 1
-        if rng and rng.startswith("bytes="):
+        if partial:
             try:
-                spec = rng[6:].split(",")[0].strip()
-                first, _, last = spec.partition("-")
+                first, last = re.fullmatch(r"([0-9]*)-([0-9]*)", spec.strip()).groups()
                 if first:
                     start = int(first)
-                if last:
-                    end = min(int(last), size - 1)
-                if start > end or start < 0 or start >= size:
-                    self.send_response(416)
-                    self.send_header("Content-Range", f"bytes */{size}")
-                    self.end_headers()
-                    return
-            except ValueError:
+                    if last:
+                        end = min(int(last), end)
+                else:
+                    suffix = int(last)
+                    start = max(0, size - suffix)
+                if start > end:
+                    raise ValueError("Unsatisfiable range")
+            except (AttributeError, ValueError):
                 self.send_response(416)
                 self.send_header("Content-Range", f"bytes */{size}")
+                self.send_header("Content-Length", "0")
                 self.end_headers()
                 return
         length = end - start + 1
-        self.send_response(206 if rng else 200)
+        self.send_response(206 if partial else 200)
         self.send_header("Content-Type", mime)
         self.send_header("Accept-Ranges", "bytes")
         self.send_header("Content-Length", str(length))
-        if rng:
+        if partial:
             self.send_header("Content-Range", f"bytes {start}-{end}/{size}")
         self.end_headers()
         if with_body:
-            with open(full, "rb") as handle:
-                handle.seek(start)
-                remaining = length
-                try:
-                    while remaining > 0:
-                        chunk = handle.read(min(65536, remaining))
-                        if not chunk:
-                            break
-                        self.wfile.write(chunk)
-                        remaining -= len(chunk)
-                except (BrokenPipeError, ConnectionResetError):
-                    print(f"[http] {self.client_address[0]} client closed early "
-                          f"({length - remaining}/{length} bytes sent)")
-        print(f"[http] {self.client_address[0]} {self.command} {raw_path}"
-              f" ({mime}, {length}B{' range ' + rng if rng else ''})")
+            handle.seek(start)
+            remaining = length
+            try:
+                while remaining > 0:
+                    chunk = handle.read(min(65536, remaining))
+                    if not chunk:
+                        break
+                    self.wfile.write(chunk)
+                    remaining -= len(chunk)
+            except (BrokenPipeError, ConnectionResetError, TimeoutError):
+                print(f"[http] {self.client_address[0]} client closed early "
+                      f"({length - remaining}/{length} bytes sent)")
 
     def do_GET(self):
         self._serve(True)
@@ -444,7 +709,10 @@ def start_http_server(media_root, bind, port):
     global _server
     if _server is not None:
         return _server
-    handler = type("Handler", (MediaHandler,), {"media_root": media_root})
+    allowed_networks = tuple(ipaddress.ip_network(entry.strip(), strict=False)
+                             for entry in os.environ.get("ONKYO_MEDIA_ALLOW_FROM", "").split(",")
+                             if entry.strip())
+    handler = type("Handler", (MediaHandler,), {"media_root": media_root, "allowed_networks": allowed_networks})
     _server = ThreadingHTTPServer((bind, port), handler)
     _server.daemon_threads = True
     thread = threading.Thread(target=_server.serve_forever, daemon=True)
@@ -524,15 +792,15 @@ def cmd_play(args):
         renderer = _push(args, target, os.path.basename(urllib.parse.urlparse(target).path) or "stream", mime)
     else:
         full = os.path.abspath(target)
-        if not os.path.isfile(full):
+        mime = media_type(full)
+        if not mime or not os.path.isfile(full):
             sys.exit(f"File not found: {full}")
         media_root = os.path.dirname(full)
-        start_http_server(media_root, args.bind, args.port)
+        http_port = start_http_server(media_root, args.bind, args.port).server_port
         ip = local_ip_towards(args.host)
         name = os.path.basename(full)
-        uri = f"http://{ip}:{args.port}/{urllib.parse.quote(name)}"
-        mime = MIME.get(os.path.splitext(name)[1].lower(), mimetypes.guess_type(name)[0] or "audio/mpeg")
-        print(f"Serving {media_root} at http://{ip}:{args.port}/")
+        uri = f"http://{ip}:{http_port}/{urllib.parse.quote(name)}"
+        print(f"Serving {media_root} at http://{ip}:{http_port}/")
         renderer = _push(args, uri, name, mime)
     started = time.time()
     try:
@@ -664,10 +932,10 @@ UI_HTML = """<!doctype html>
     <div id="info">{{connecting}}</div>
     <div id="error" role="status"></div>
     <p>
-      <button onclick="api('/api/resume')">{{play}}</button>
-      <button class="sec" onclick="api('/api/stop')">{{stop}}</button>
+      <button onclick="control('/api/resume')">{{play}}</button>
+      <button class="sec" onclick="control('/api/stop')">{{stop}}</button>
       <label for="vol">{{volume}}</label>
-      <input type="range" id="vol" min="0" max="100" onchange="api('/api/volume?level='+this.value)">
+      <input type="range" id="vol" min="0" max="100" onchange="control('/api/volume', {level: this.value})">
     </p>
     <small>{{controls_hint}}</small>
   </div>
@@ -683,23 +951,64 @@ const transportStates = __TRANSPORT__;
 const error = document.getElementById('error');
 const info = document.getElementById('info');
 
-async function api(path) {
+async function api(path, payload) {
   const url = new URL(path, location.href);
   url.searchParams.set('lang', locale);
-  const polling = url.pathname === '/api/status';
-  let response;
-  let data;
-  try { response = await fetch(url); }
-  catch (e) { showError({{js:panel_unreachable}}, polling); return; }
-  try { data = await response.json(); }
-  catch (e) { showError({{js:bad_response}}, polling); return; }
-  if (!response.ok || !data || data.ok === false) {
-    showError(data?.error || {{js:bad_response}}, polling);
-    return;
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 20000);
+  const options = {signal: controller.signal};
+  if (payload !== undefined) {
+    options.method = 'POST';
+    options.headers = {'Content-Type': 'application/json'};
+    options.body = JSON.stringify(payload);
   }
-  if (!polling || error.dataset.polling === 'true') error.textContent = '';
-  render(data);
+  try {
+    const response = await fetch(url, options);
+    const data = await response.json().catch(() => null);
+    if (!response.ok || !data || data.ok === false) {
+      return {ok: false, error: data?.error || {{js:bad_response}}};
+    }
+    return data;
+  } catch (e) {
+    return {ok: false, error: {{js:panel_unreachable}}};
+  } finally {
+    clearTimeout(timeout);
+  }
 }
+
+let revision = 0;
+let actions = Promise.resolve();
+function control(path, payload = {}) {
+  revision++;
+  actions = actions.then(async () => {
+    const data = await api(path, payload);
+    if (data.ok === false) {
+      showError(data.error, false);
+    } else {
+      error.textContent = '';
+      render(data);
+    }
+  });
+  return actions;
+}
+
+async function load() {
+  if (!document.hidden) {
+    const at = revision;
+    await actions;
+    const data = await api('/api/status');
+    if (at === revision) {
+      if (data.ok === false) {
+        showError(data.error, true);
+      } else {
+        if (error.dataset.polling === 'true') error.textContent = '';
+        render(data);
+      }
+    }
+  }
+  setTimeout(load, document.hidden ? 10000 : 2500);
+}
+
 function showError(message, polling) {
   if (polling) info.textContent = {{js:offline}};
   if (polling && error.textContent && error.dataset.polling === 'false') return;
@@ -712,32 +1021,48 @@ function render(d) {
     document.title = document.getElementById('receiverTitle').textContent =
       name + ' — ' + {{js:title}};
   }
-  const power = d.power === '01' ? {{js:power_on}} : d.power === '00' ? {{js:standby}} : {{js:unknown}};
+  const power = d.online === false ? {{js:offline}} :
+    d.power === '01' ? {{js:power_on}} : d.power === '00' ? {{js:standby}} : {{js:unknown}};
   const transport = transportStates[d.transport] || d.transport || {{js:unknown}};
   const position = d.rel ? ` (${d.rel} / ${d.duration ?? ''})` : '';
   info.textContent =
     `${{{js:host}}}: ${d.host} | ${{{js:power}}}: ${power} | ${{{js:volume}}}: ${d.volume ?? '?'} | ${{{js:transport}}}: ${transport}${position}`;
-  if (d.volume != null) document.getElementById('vol').value = d.volume;
+  if (d.volume != null && document.activeElement?.id !== 'vol') {
+    document.getElementById('vol').value = d.volume;
+  }
+}
+let fileSignature = '';
+function renderFiles(files) {
+  const signature = JSON.stringify(files);
+  if (fileSignature === signature) return;
+  fileSignature = signature;
   const ul = document.getElementById('files');
   ul.innerHTML = '';
-  if (!d.files?.length) {
+  if (!files.length) {
     const empty = document.createElement('li');
     empty.textContent = {{js:no_files}};
     ul.appendChild(empty);
   }
-  (d.files || []).forEach(f => {
+  files.forEach(f => {
     const li = document.createElement('li');
     const span = document.createElement('span');
     span.textContent = f;
     const btn = document.createElement('button');
     btn.textContent = {{js:cast}};
-    btn.onclick = () => api('/api/play?file=' + encodeURIComponent(f));
+    btn.onclick = () => control('/api/play', {file: f});
     li.append(span, btn);
     ul.appendChild(li);
   });
 }
-setInterval(() => api('/api/status'), 2500);
-api('/api/status');
+async function loadFiles() {
+  if (!document.hidden) {
+    const files = await api('/api/files');
+    if (Array.isArray(files)) renderFiles(files);
+  }
+  setTimeout(loadFiles, 10000);
+}
+load();
+loadFiles();
 </script>
 </body>
 </html>"""
@@ -751,10 +1076,9 @@ def build_ui_html(http_port=DEFAULT_HTTP_PORT, language=DEFAULT_LANGUAGE):
     return render_page(template, language, UI_MESSAGES)
 
 
-def build_status(host, media_root):
-    values = Eiscp(host).query_many(["PWR", "MVL", "AMT", "SLI", "LMD", "IFA"])
+def receiver_status(host, values):
     volume = values.get("MVL")
-    status = {
+    return {
         "host": host,
         "power": values.get("PWR"),
         "mute": values.get("AMT"),
@@ -762,125 +1086,183 @@ def build_status(host, media_root):
         "input": values.get("SLI"),
         "listening": values.get("LMD"),
         "audio": values.get("IFA"),
-        "files": [],
     }
-    try:
-        renderer = Renderer(host)
-        status["model"] = renderer.model
-        state, _ = renderer.transport_info()
-        position = renderer.position()
-        status.update({
-            "transport": state,
-            "rel": position["rel"],
-            "duration": position["duration"],
-            "uri": position["uri"],
-        })
-    except Exception:  # noqa: BLE001
-        pass
-    try:
-        extensions = tuple(MIME)
-        found = []
-        for root_dir, _, filenames in os.walk(media_root):
-            for fname in filenames:
-                if os.path.splitext(fname)[1].lower() in extensions:
-                    rel_path = os.path.relpath(os.path.join(root_dir, fname), media_root)
-                    found.append(rel_path.replace("\\", "/"))
-        status["files"] = sorted(found)
-    except OSError:
-        pass
-    return status
 
 
-def push_file(host, media_root, name, http_port):
+def transport_status(renderer):
+    transport, _ = renderer.transport_info()
+    position = {} if transport in ("STOPPED", "NO_MEDIA_PRESENT") else renderer.position()
+    return {"transport": transport, "rel": position.get("rel"),
+            "duration": position.get("duration"), "uri": position.get("uri")}
+
+
+class CastPanelState:
+    """Share one receiver snapshot and one set of connections across browsers."""
+
+    def __init__(self, host, media_root, http_port):
+        self.host, self.media_root, self.http_port = host, media_root, http_port
+        self.link = LiveEiscp(host)
+        self.data_lock = threading.Lock()
+        self.transport_lock = threading.Lock()
+        self.stopping = threading.Event()
+        self.wakeup = threading.Event()
+        self.data = {"host": host, "online": False, "transport": "OFFLINE"}
+        self.renderer = None
+        self.thread = threading.Thread(target=self._poll, daemon=True)
+        self.thread.start()
+
+    def snapshot(self):
+        with self.data_lock:
+            return dict(self.data)
+
+    def update(self, **fields):
+        with self.data_lock:
+            self.data.update(fields)
+
+    def _renderer(self):
+        if self.renderer is None:
+            self.renderer = Renderer(self.host)
+        return self.renderer
+
+    def _poll(self):
+        interval = 0
+        while not self.stopping.is_set():
+            self.wakeup.wait(interval)
+            self.wakeup.clear()
+            if self.stopping.is_set():
+                break
+            try:
+                with self.link.lock:
+                    values = self.link.batch(["PWR", "MVL", "AMT", "SLI", "LMD", "IFA"])
+                    self.update(**receiver_status(self.host, values), online=bool(values))
+            except OSError:
+                values = {}
+                self.update(online=False)
+            if not values:
+                self.update(transport="OFFLINE", rel=None, duration=None, uri=None)
+                interval = min(10, max(2.5, 2 * interval))
+                continue
+            interval = 2.5
+            if self.transport_lock.acquire(blocking=False):
+                try:
+                    renderer = self._renderer()
+                    self.update(model=renderer.model, **transport_status(renderer))
+                except (OSError, WebError):
+                    self.update(transport="?", rel=None, duration=None, uri=None)
+                finally:
+                    self.transport_lock.release()
+
+    def volume(self, level):
+        with self.link.lock:
+            replies = self.link.send(f"MVL{level:02X}")
+            value = next((msg[3:] for msg in reversed(replies)
+                          if re.fullmatch(r"MVL[0-9A-F]{2}", msg)), None)
+            if value is None:
+                raise WebError("request_failed", detail="No volume received")
+            self.update(volume=int(value, 16))
+
+    def control(self, path, payload):
+        if path == "/api/volume":
+            try:
+                level = max(0, min(100, int(payload["level"])))
+            except (KeyError, TypeError, ValueError, OverflowError) as exc:
+                raise WebError("invalid_volume") from exc
+            self.volume(level)
+            return self.snapshot()
+        with self.transport_lock:
+            renderer = self._renderer()
+            if path == "/api/play":
+                name = payload.get("file")
+                if not isinstance(name, str) or not name:
+                    raise WebError("file_not_found", name=name)
+                push_file(self.host, self.media_root, name, self.http_port, renderer=renderer)
+                self.update(transport="TRANSITIONING", rel=None, duration=None, uri=None)
+            elif path == "/api/resume":
+                renderer.play()
+                self.update(transport="TRANSITIONING")
+            elif path == "/api/pause":
+                renderer.pause()
+                self.update(transport="PAUSED_PLAYBACK")
+            else:
+                renderer.stop()
+                self.update(transport="STOPPED", rel=None, duration=None, uri=None)
+        self.wakeup.set()
+        return self.snapshot()
+
+    def close(self):
+        self.stopping.set()
+        self.wakeup.set()
+        self.link.retire()
+
+
+def push_file(host, media_root, name, http_port, *, renderer=None):
     root = os.path.realpath(media_root)
     full = os.path.realpath(os.path.join(root, name))
+    mime = media_type(full)
     try:
-        if os.path.commonpath([root, full]) != root or not os.path.isfile(full):
+        if not mime or os.path.commonpath([root, full]) != root or not os.path.isfile(full):
             raise WebError("file_not_found", name=name)
     except ValueError as exc:
         raise WebError("invalid_file_path", name=name) from exc
-    start_http_server(root, "0.0.0.0", http_port)
+    http_port = start_http_server(root, "0.0.0.0", http_port).server_port
     ip = local_ip_towards(host)
     rel_posix = os.path.relpath(full, root).replace("\\", "/")
     uri = f"http://{ip}:{http_port}/{urllib.parse.quote(rel_posix, safe='/')}"
-    mime = MIME.get(os.path.splitext(full)[1].lower(), mimetypes.guess_type(full)[0] or "audio/mpeg")
-    renderer = Renderer(host)
+    renderer = renderer or Renderer(host)
     renderer.set_uri(uri, os.path.basename(full), mime)
     renderer.play(1)
 
 
-class UIHandler(BaseHTTPRequestHandler):
+class UIHandler(PanelHTTPHandler):
     server_version = "onkyo-cast-ui/1.1.1"
-    host = DEFAULT_HOST
-    media_root = os.getcwd()
-    http_port = DEFAULT_HTTP_PORT
-
-    def _send(self, body, content_type, code=200, page_language=None):
-        data = body.encode("utf-8")
-        self.send_response(code)
-        self.send_header("Content-Type", content_type)
-        self.send_header("Content-Length", str(len(data)))
-        self.send_header("Cache-Control", "no-store")
-        if page_language:
-            self.send_header("Set-Cookie", language_cookie(page_language))
-        self.end_headers()
-        self.wfile.write(data)
-
-    def _json(self, payload, code=200):
-        self._send(json.dumps(payload, ensure_ascii=False), "application/json; charset=utf-8", code)
+    panel = None
 
     def do_GET(self):
+        if not self.authorized():
+            return
         parsed = urllib.parse.urlparse(self.path)
-        query = urllib.parse.parse_qs(parsed.query)
-        language = language_for(query, self.headers.get("Cookie"))
+        language = language_for(urllib.parse.parse_qs(parsed.query), self.headers.get("Cookie"))
+        if parsed.path in ("/", "/index.html"):
+            self._send(build_ui_html(self.panel.http_port, language), "text/html; charset=utf-8",
+                       page_language=language)
+        elif parsed.path == "/api/status":
+            self._json(self.panel.snapshot())
+        elif parsed.path == "/api/files":
+            self.send_library()
+        else:
+            self._json({"ok": False, "error": WebError("unknown_endpoint").localized(language)}, 404)
+
+    def do_POST(self):
+        if not self.authorized():
+            return
+        payload = self.json_body()
+        if payload is None:
+            return
+        parsed = urllib.parse.urlparse(self.path)
+        language = language_for(urllib.parse.parse_qs(parsed.query), self.headers.get("Cookie"))
+        actions = ("/api/play", "/api/pause", "/api/resume", "/api/stop", "/api/volume")
+        if parsed.path not in actions:
+            self._json({"ok": False, "error": WebError("unknown_endpoint").localized(language)}, 404)
+            return
         try:
-            if parsed.path in ("/", "/index.html"):
-                self._send(build_ui_html(self.http_port, language), "text/html; charset=utf-8",
-                           page_language=language)
-            elif parsed.path == "/api/status":
-                self._json(build_status(self.host, self.media_root))
-            elif parsed.path == "/api/play":
-                name = query.get("file", [""])[0]
-                push_file(self.host, self.media_root, name, self.http_port)
-                self._json(build_status(self.host, self.media_root))
-            elif parsed.path == "/api/pause":
-                Renderer(self.host).pause()
-                self._json(build_status(self.host, self.media_root))
-            elif parsed.path == "/api/resume":
-                Renderer(self.host).play(1)
-                self._json(build_status(self.host, self.media_root))
-            elif parsed.path == "/api/stop":
-                Renderer(self.host).stop()
-                self._json(build_status(self.host, self.media_root))
-            elif parsed.path == "/api/volume":
-                try:
-                    level = int(query.get("level", ["0"])[0])
-                except ValueError as exc:
-                    raise WebError("invalid_volume") from exc
-                level = max(0, min(100, level))
-                Eiscp(self.host).command(f"MVL{level:02X}")
-                self._json(build_status(self.host, self.media_root))
-            else:
-                self._json({"ok": False, "error": WebError("unknown_endpoint").localized(language)}, 404)
-        except Exception as exc:  # noqa: BLE001
-            self._json({"ok": False, "error": error_message(exc, language)})
-
-    def log_message(self, fmt, *args):
-        print(f"[ui] {args[0] if args else ''}")
-
+            result = self.panel.control(parsed.path, payload)
+        except (OSError, ValueError, WebError) as exc:
+            self._json({"ok": False, "error": error_message(exc, language)}, 400)
+        else:
+            self._json(result)
 
 def cmd_ui(args):
     media_root = os.path.abspath(args.media)
     if not os.path.isdir(media_root):
         sys.exit(f"Not a folder: {media_root}")
-    start_http_server(media_root, args.bind, args.port)
-    handler = type("UIBound", (UIHandler,), {"host": args.host, "media_root": media_root, "http_port": args.port})
-    server = ThreadingHTTPServer((args.bind, args.ui_port), handler)
-    server.daemon_threads = True
-    ip = local_ip_towards(args.host)
+    ui_bind = args.ui_bind or "127.0.0.1"
+    media_server = start_http_server(media_root, args.bind, args.port)
+    panel = CastPanelState(args.host, media_root, media_server.server_port)
+    handler = type("UIBound", (UIHandler,), {"panel": panel, "library": MediaLibrary(media_root)})
+    server = ThreadingHTTPServer((ui_bind, args.ui_port), handler)
     print(f"Media folder : {media_root}")
-    print(f"Media server : http://{ip}:{args.port}/")
-    print(f"Web UI       : http://127.0.0.1:{args.ui_port}/ (also http://{ip}:{args.ui_port}/)")
+    print(f"Media server : {args.bind}:{media_server.server_port}")
+    print(f"Web UI       : {ui_bind}:{server.server_port}")
     print("Ctrl+C to stop.")
     try:
         server.serve_forever()
@@ -888,8 +1270,9 @@ def cmd_ui(args):
         print("\nBye")
     finally:
         server.server_close()
-        if _server is not None:
-            _server.shutdown()
+        panel.close()
+        media_server.shutdown()
+        media_server.server_close()
 
 
 def build_parser():
@@ -941,6 +1324,7 @@ def build_parser():
 
     ui = sub.add_parser("ui", help="start a small web UI for casting")
     ui.add_argument("--ui-port", type=int, default=8766, help="local web UI port")
+    ui.add_argument("--ui-bind", help="web panel listening address (defaults to --bind)")
     ui.add_argument("--media", default=".", help="folder with audio files")
     ui.set_defaults(func=cmd_ui)
 

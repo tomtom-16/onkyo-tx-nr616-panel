@@ -21,7 +21,8 @@ Odpowiedź: `!1PWR01` + często `\x1a` przed `\r\n` — trzeba go obcinać.
 
 - eISCP odpowiada na zapytania `QSTN` i na zmiany stanu.
 - Urządzenie **rozgłasza** stan cyklicznie (PWR, AMT, LMD, MVL, SLI, DIM…),
-  więc trzeba odróżniać echo komendy od broadcastu (patrz `optimistic_fields()` w `onkyo_web.py`).
+  więc na połączeniu komend trzeba filtrować odpowiedzi po kodzie i w razie potrzeby
+  potwierdzać ustawioną wartość zapytaniem `QSTN` (patrz `Handler._command()` w `onkyo_web.py`).
 - Jedno połączenie = jeden strumień; kilka równoległych połączeń działa (używamy dwóch:
   poller + komendy), ale przy zbyt szybkich reconnectach moduł sieciowy potrafi się zresetować.
 
@@ -73,7 +74,8 @@ Odpowiedź: `!1PWR01` + często `\x1a` przed `\r\n` — trzeba go obcinać.
 
 1. SSDP `M-SEARCH *` na `239.255.255.250:1900` → `LOCATION` → deskryptor 8888
    → filtr `manufacturer ~ ONKYO` lub `modelName ~ TX-`.
-2. Fallback: równoległy skan TCP portu 60128 w podsieci `/24`.
+2. Jeśli odpowiedzi SSDP nie identyfikują Onkyo, panel sprawdza port TCP 60128 w podsieci
+   podanej przez `--discovery-network` lub domyślnie w lokalnym `/24`.
 3. Wybrany host jest zapisywany w `config.json` (zmienna `ONKYO_CONFIG`).
 
 ## 4. Standby i sieć (ważne)

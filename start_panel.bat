@@ -7,6 +7,8 @@ rem ============================================================
 setlocal
 cd /d "%~dp0"
 set "HOST=%~1"
+set "HOST_OPTION=--default-host"
+if not "%HOST%"=="" set "HOST_OPTION=--host"
 if "%HOST%"=="" set "HOST=192.168.1.34"
 set "MEDIA=%~dp0media"
 if not exist "%MEDIA%" mkdir "%MEDIA%"
@@ -19,5 +21,5 @@ if errorlevel 1 (
 )
 
 start "" http://127.0.0.1:8770/
-python onkyo_web.py --host "%HOST%" --media "%MEDIA%" --ui-port 8770 --media-port 8765 --bind 0.0.0.0
+python onkyo_web.py %HOST_OPTION% "%HOST%" --media "%MEDIA%" --ui-port 8770 --media-port 8765 --bind 127.0.0.1 --media-bind 0.0.0.0
 pause

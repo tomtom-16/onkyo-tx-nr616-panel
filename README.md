@@ -31,7 +31,8 @@ Polish, or French. The browser remembers your choice for this host.
 - Python 3.8+, **standard library only**; also ships a Dockerfile / compose / Unraid template
 - Hardened media server: path-traversal protection, HTTP 416 for unsatisfiable ranges,
   recursive media folders (cast from `Artist/Album/track.flac`)
-- No authentication — run it in a trusted LAN only
+- The panel listens on loopback by default. LAN deployments can enable HTTP Basic
+  authentication and restrict access to the media server. See [audit and configuration notes](docs/AUDIT.md).
 
 Known limits of this model: front L/R and surround L/R levels are OSD-only; DLNA pause/seek are
 not implemented by the renderer; waking from standby needs `Network Standby = On` on the unit.
@@ -91,7 +92,8 @@ docker compose up -d --build
 # panel: http://IP-host:8770/
 ```
 
-W `docker-compose.yml` ustaw własne IP amplitunera i katalog z muzyką.
+W `docker-compose.yml` ustaw adres początkowy amplitunera przez `--default-host` i katalog z muzyką.
+Adres zapisany w panelu ma pierwszeństwo. Compose udostępnia panel w LAN przez `--bind 0.0.0.0`.
 `config.json` (zapamiętany adres) trzymany jest w `./config`.
 
 ### Publikacja lokalnego obrazu w GHCR
@@ -126,7 +128,7 @@ docker run -d --name onkyo-panel --restart unless-stopped --network host \
   -v /mnt/user/appdata/onkyo-panel:/app \
   -v /mnt/user/appdata/onkyo-panel/config:/config \
   -v /mnt/user/appdata/onkyo-panel/media:/media:ro \
-  onkyo-panel:local --host 192.168.1.34 --media /media --ui-port 8770 --media-port 8765
+  onkyo-panel:local --default-host 192.168.1.34 --bind 0.0.0.0 --media /media --ui-port 8770 --media-port 8765
 ```
 
 3. (opcjonalnie) szablon do GUI Unraid: `unraid/onkyo-panel.xml` → `/boot/config/plugins/dockerMan/templates-user/`
@@ -136,12 +138,18 @@ docker run -d --name onkyo-panel --restart unless-stopped --network host \
 
 | Parametr | Domyślnie | Opis |
 |---|---|---|
-| `--host` | `192.168.1.34` | IP amplitunera (albo z `config.json`) |
+| `--host` | adres z `config.json` lub `--default-host` | jawne nadpisanie adresu amplitunera |
+| `--default-host` | `192.168.1.34` | adres przed pierwszym zapisem konfiguracji |
 | `--media` | katalog bieżący | folder z plikami audio do castowania |
 | `--ui-port` | `8770` | port panelu WWW |
 | `--media-port` | `8765` | port serwera plików (musi być widoczny dla amplitunera) |
-| `--bind` | `0.0.0.0` | adres nasłuchu (`127.0.0.1` = tylko lokalnie) |
+| `--bind` | `127.0.0.1` | adres nasłuchu panelu WWW |
+| `--media-bind` | jawny `--bind` lub `0.0.0.0` | niezależny adres nasłuchu serwera DLNA |
+| `--discovery-network` | lokalne `/24` | podsieć IPv4 skanowana po nieudanym SSDP (maks. 1024 adresy) |
 | `ONKYO_CONFIG` (env) | `./config.json` | ścieżka pliku z zapamiętanym IP |
+| `ONKYO_PANEL_PASSWORD` (env) | pusty | włącza HTTP Basic dla panelu |
+| `ONKYO_PANEL_USER` (env) | `onkyo` | login HTTP Basic |
+| `ONKYO_MEDIA_ALLOW_FROM` (env) | pusty | dozwolone adresy IP lub podsieci CIDR, oddzielone przecinkami |
 
 ## Cast (DLNA)
 

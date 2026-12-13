@@ -14,32 +14,32 @@ import argparse
 from concurrent.futures import ThreadPoolExecutor
 import ipaddress
 import json
-import mimetypes
 import os
 import re
-import select
 import socket
-import struct
 import sys
+import tempfile
 import threading
 import time
 import urllib.parse
-import urllib.request
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from http.server import ThreadingHTTPServer
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from onkyo_cast import (  # noqa: E402
     DEFAULT_HOST,
     EISCP_PORT,
     UPNP_PORT,
-    Eiscp,
+    LiveEiscp,
+    MediaLibrary,
     MIME,
+    PanelHTTPHandler,
     Renderer,
-    eiscp_packet,
     local_ip_towards,
     push_file,
     receiver_description,
+    receiver_http,
     start_http_server,
+    transport_status,
 )
 from onkyo_i18n import (  # noqa: E402
     DEFAULT_LANGUAGE,
@@ -47,7 +47,6 @@ from onkyo_i18n import (  # noqa: E402
     WebError,
     error_message,
     js_data,
-    language_cookie,
     language_for,
     render_page,
     translate,
@@ -212,6 +211,16 @@ WEB_MESSAGES = {
         "Brak połączenia z amplitunerem. Włącz go pilotem, a następnie ustaw Setup > Network > Network Standby > On.",
         "Impossible de joindre l’ampli-tuner. Allumez-le avec la télécommande, puis activez la veille réseau dans Setup > Network > Network Standby > On.",
     ),
+    "volume_mismatch": (
+        "Receiver reported volume {actual}, requested {requested}.",
+        "Amplituner zgłosił głośność {actual}, żądano {requested}.",
+        "L’ampli indique un volume de {actual}, contre {requested} demandé.",
+    ),
+    "command_unavailable": (
+        "The receiver rejected {command}.",
+        "Amplituner odrzucił {command}.",
+        "L’ampli a refusé la commande {command}.",
+    ),
     "no_reply": (
         "The receiver did not reply to {command}.",
         "Amplituner nie odpowiedział na komendę {command}.",
@@ -228,6 +237,16 @@ WEB_MESSAGES = {
         "Music Optimizer est indisponible actuellement.",
     ),
     "host_required": ("Enter an IP address.", "Podaj adres IP.", "Saisissez une adresse IP."),
+    "invalid_stream_url": (
+        "Enter an HTTP or HTTPS stream URL.",
+        "Podaj adres strumienia HTTP lub HTTPS.",
+        "Saisissez une URL de flux HTTP ou HTTPS.",
+    ),
+    "discovery_busy": (
+        "A discovery is already in progress.",
+        "Wyszukiwanie już trwa.",
+        "Une recherche est déjà en cours.",
+    ),
     "no_cast_target": (
         "Choose a file or enter a stream URL.",
         "Wybierz plik lub podaj adres URL strumienia.",
@@ -361,24 +380,30 @@ CONFIG_PATH = os.environ.get("ONKYO_CONFIG") or os.path.join(
     os.path.dirname(os.path.abspath(__file__)), "config.json")
 
 
-def load_config():
+def load_config(path=CONFIG_PATH):
     try:
-        with open(CONFIG_PATH, "r", encoding="utf-8") as handle:
+        with open(path, "r", encoding="utf-8") as handle:
             data = json.load(handle)
         return data if isinstance(data, dict) else {}
     except (OSError, ValueError):
         return {}
 
 
-def save_config(config):
+def save_config(config, path=CONFIG_PATH):
+    parent = os.path.dirname(os.path.abspath(path))
+    os.makedirs(parent, exist_ok=True)
+    temporary = None
     try:
-        parent = os.path.dirname(os.path.abspath(CONFIG_PATH))
-        if parent:
-            os.makedirs(parent, exist_ok=True)
-        with open(CONFIG_PATH, "w", encoding="utf-8") as handle:
+        with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=parent, delete=False) as handle:
+            temporary = handle.name
             json.dump(config, handle, ensure_ascii=False, indent=1)
-    except OSError:
-        pass
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(temporary, path)
+        temporary = None
+    finally:
+        if temporary is not None:
+            os.unlink(temporary)
 
 
 # --------------------------------------------------------- discovery ------
@@ -391,17 +416,14 @@ def _is_onkyo(info):
 def _describe(ip):
     info = {"ip": ip}
     try:
-        with urllib.request.urlopen(
-                f"http://{ip}:{UPNP_PORT}/upnp_descriptor_0", timeout=1.5) as response:
-            xml = response.read().decode("utf-8", "replace")
+        xml = receiver_http(f"http://{ip}:{UPNP_PORT}/upnp_descriptor_0", 1.5)
         info.update(receiver_description(xml))
         if _is_onkyo(info) and info["model"]:
             return info
     except Exception:  # noqa: BLE001
         pass
     try:
-        with urllib.request.urlopen(f"http://{ip}/info.cgi", timeout=1.5) as response:
-            page = response.read().decode("utf-8", "replace")
+        page = receiver_http(f"http://{ip}/info.cgi", 1.5)
         match = re.search(r"Machine Name\s*</td>\s*<td[^>]*>([^<]+)<", page)
         if match and "TX-" in match.group(1):
             name = match.group(1).strip()
@@ -426,10 +448,10 @@ def _ssdp_candidates(timeout=1.6):
                 sock.sendto(message, (target, 1900))
             except OSError:
                 pass
-        deadline = time.time() + timeout
-        while time.time() < deadline:
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
             try:
-                data, _addr = sock.recvfrom(65535)
+                data, sender = sock.recvfrom(8192)
             except socket.timeout:
                 continue
             except OSError:
@@ -437,9 +459,8 @@ def _ssdp_candidates(timeout=1.6):
             text = data.decode("ascii", "replace")
             match = re.search(r"LOCATION:\s*(\S+)", text, re.I)
             if match:
-                host = urllib.parse.urlparse(match.group(1)).hostname
-                if host:
-                    found.setdefault(host, {"ip": host})
+                # Probe the source of the LAN reply, using the known Onkyo descriptor path.
+                found.setdefault(sender[0], {"ip": sender[0]})
     except OSError:
         pass
     finally:
@@ -448,10 +469,11 @@ def _ssdp_candidates(timeout=1.6):
     return found
 
 
-def _scan_eiscp(host_hint, timeout=0.25):
+def _scan_eiscp(host_hint, timeout=0.25, network=None):
     try:
-        local = local_ip_towards(host_hint or DEFAULT_HOST)
-        network = ipaddress.ip_network(f"{local}/24", strict=False)
+        if network is None:
+            local = local_ip_towards(host_hint or DEFAULT_HOST)
+            network = ipaddress.ip_network(f"{local}/24", strict=False)
     except Exception:  # noqa: BLE001
         return []
     addresses = [str(address) for address in network.hosts()]
@@ -465,248 +487,36 @@ def _scan_eiscp(host_hint, timeout=0.25):
             return None
 
     found = []
-    with ThreadPoolExecutor(max_workers=96) as pool:
+    with ThreadPoolExecutor(max_workers=32) as pool:
         for result in pool.map(probe, addresses):
             if result:
                 found.append(result)
     return found
 
 
-def discover_devices(host_hint):
-    devices = []
-    seen = set()
-    candidates = list(_ssdp_candidates().keys())
-    if not candidates:
-        candidates = _scan_eiscp(host_hint)
+def discovery_network(value):
+    network = ipaddress.ip_network(value, strict=False)
+    if network.version != 4 or network.num_addresses > 1024:
+        raise argparse.ArgumentTypeError("Use an IPv4 subnet of at most 1024 addresses")
+    return network
+
+
+def discover_devices(host_hint, network=None):
+    candidates = list(_ssdp_candidates())
     with ThreadPoolExecutor(max_workers=8) as pool:
-        for info in pool.map(_describe, candidates[:40]):
-            if info and info["ip"] not in seen:
-                seen.add(info["ip"])
-                devices.append(info)
-    return devices
+        devices = [info for info in pool.map(_describe, candidates[:40]) if info]
+        if devices:
+            return devices
+        addresses = _scan_eiscp(host_hint, network=network)
+        unseen = [address for address in addresses if address not in candidates[:40]]
+        return [info for info in pool.map(_describe, unseen[:40]) if info]
 
 
 FAST_CODES = ["PWR", "MVL", "AMT", "SLI", "LMD", "IFA", "MOT"]
 FULL_CODES = [code for code in QUERY_CODES if code not in FAST_CODES]
-PROTECTED_FIELDS = ("power", "volume", "mute", "input", "mode", "music_optimizer")
 MUSIC_OPTIMIZER_CONTEXT = ("power", "input", "mode")
 
-def optimistic_fields(command):
-    """Pola stanu, ktore mozna ustawic natychmiast po wyslaniu komendy."""
-    code, text = command[:3], command[3:]
-    fields = {}
-    if code == "PWR" and command in ("PWR01", "PWR00"):
-        fields["power"] = text
-    elif command == "PWRALL":
-        fields["power"] = "00"
-    elif code == "AMT" and command in ("AMT00", "AMT01"):
-        fields["mute"] = text
-    elif code == "MVL" and re.fullmatch(r"[0-9A-F]{2}", text):
-        fields["volume"] = int(text, 16)
-    elif code == "SLI" and re.fullmatch(r"[0-9A-F]{2}", text):
-        fields["input"] = text
-    elif code == "RAS" and text in ("00", "01"):
-        fields["cinema_filter"] = text
-    elif code == "HDO" and re.fullmatch(r"[0-9A-F]{2}", text):
-        fields["hdmi_out"] = text
-    elif code == "DIM" and re.fullmatch(r"[0-9A-F]{2}", text):
-        fields["dimmer"] = text
-    elif code == "SLP" and (text == "OFF" or re.fullmatch(r"[0-9A-F]{2}", text)):
-        fields["sleep"] = "00" if text == "OFF" else text
-    elif code == "DIF" and re.fullmatch(r"[0-9A-F]{2}", text):
-        fields["display_mode"] = text
-    elif code == "TFR" and len(text) == 3 and text[0] == "B":
-        value = _signed_parse(text[1:3])
-        if value is not None:
-            fields["bass"] = value
-    elif code == "TFR" and len(text) == 3 and text[0] == "T":
-        value = _signed_parse(text[1:3])
-        if value is not None:
-            fields["treble"] = value
-    elif code == "SWL":
-        value = _signed_parse(text)
-        if value is not None:
-            fields["sub_level"] = value
-    elif code == "CTL":
-        value = _signed_parse(text)
-        if value is not None:
-            fields["center_level"] = value
-    return fields
-
-
 # -------------------------------------------------------- eISCP live link ---
-class LiveEiscp:
-    """Jedno stale polaczenie eISCP, wspoldzielone przez UI i poller."""
-
-    def __init__(self, host, port=EISCP_PORT, timeout=2.5):
-        self.host, self.port, self.timeout = host, port, timeout
-        self.sock = None
-        self.buffer = b""
-        self.lock = threading.RLock()
-
-    # -- niskopoziomowe -------------------------------------------------
-    def _connect(self):
-        if self.sock is not None:
-            return
-        sock = socket.create_connection((self.host, self.port), 3.0)
-        try:
-            sock.settimeout(0.35)
-        except OSError:
-            sock.close()
-            raise
-        self.sock = sock
-        self.buffer = b""
-
-    def close(self):
-        with self.lock:
-            if self.sock is not None:
-                try:
-                    self.sock.close()
-                except OSError:
-                    pass
-                self.sock = None
-            self.buffer = b""
-
-    def _drain(self):
-        messages = []
-        while True:
-            start = self.buffer.find(b"ISCP")
-            if start < 0 or len(self.buffer) < start + 16:
-                break
-            size = struct.unpack(">I", self.buffer[start + 8:start + 12])[0]
-            end = start + 16 + size
-            if len(self.buffer) < end:
-                break
-            payload = self.buffer[start + 16:end].decode("ascii", "replace")
-            self.buffer = self.buffer[end:]
-            for line in payload.split("\r\n"):
-                line = line.strip("\x1a\r\n ")
-                if line.startswith("!1"):
-                    line = line[2:]
-                if line:
-                    messages.append(line)
-        return messages
-
-    def _read(self, seconds):
-        """Czytaj przez 'seconds' i zwroc liste komunikatow (bez prefiksu !1)."""
-        messages = []
-        deadline = time.time() + seconds
-        while time.time() < deadline:
-            try:
-                chunk = self.sock.recv(4096)
-            except socket.timeout:
-                continue
-            except OSError:
-                self.close()
-                break
-            if not chunk:
-                self.close()
-                break
-            self.buffer += chunk
-            messages.extend(self._drain())
-        return messages
-
-    def listen(self, seconds=0.5):
-        """Pasywnie nasluchuje broadcastu eISCP z amplitunera."""
-        with self.lock:
-            self._connect()
-            if self.sock is None:
-                return []
-            return self._read(seconds)
-
-    # -- API -------------------------------------------------------------
-    def batch(self, codes):
-        """Odpytaj wiele kodow QSTN; konczy gdy tylko ma odpowiedzi."""
-        with self.lock:
-            self._connect()
-            if self.sock is None:
-                return {}
-            result = {}
-            pending = list(codes)
-            for _attempt in range(2):
-                try:
-                    for code in pending:
-                        self.sock.sendall(eiscp_packet(code + "QSTN"))
-                        time.sleep(0.04)
-                except OSError:
-                    self.close()
-                    return result
-                deadline = time.time() + 0.7
-                while pending and time.time() < deadline:
-                    try:
-                        chunk = self.sock.recv(4096)
-                    except socket.timeout:
-                        continue
-                    except OSError:
-                        self.close()
-                        return result
-                    if not chunk:
-                        self.close()
-                        return result
-                    self.buffer += chunk
-                    for message in self._drain():
-                        for code in list(pending):
-                            if message.startswith(code):
-                                result[code] = message[len(code):]
-                                pending.remove(code)
-                if not pending:
-                    break
-            return result
-
-    def _discard_command_backlog(self):
-        # Idle receivers can close the socket with notifications still queued.
-        for _ in range(16):
-            try:
-                readable, _, _ = select.select([self.sock], [], [], 0)
-                if not readable:
-                    return
-                chunk = self.sock.recv(4096)
-            except OSError:
-                break
-            if not chunk:
-                break
-            self.buffer += chunk
-            self._drain()
-        else:
-            return
-        self.close()
-
-    def send(self, command, wait=0.8):
-        """Wyslij komende (np. 'MVL32') i zwroc liste odpowiedzi."""
-        with self.lock:
-            if self.sock is not None:
-                self._discard_command_backlog()
-            self._connect()
-            if self.sock is None:
-                raise ConnectionError("Could not reach the receiver.")
-            try:
-                self.sock.sendall(eiscp_packet(command))
-            except OSError:
-                self.close()
-                raise
-            replies = []
-            expected = command[:3]
-            deadline = time.monotonic() + wait
-            while time.monotonic() < deadline:
-                try:
-                    chunk = self.sock.recv(4096)
-                except socket.timeout:
-                    continue
-                except OSError:
-                    self.close()
-                    break
-                if not chunk:
-                    self.close()
-                    break
-                self.buffer += chunk
-                batch = self._drain()
-                replies.extend(batch)
-                if any(item.startswith(expected) for item in batch):
-                    return replies
-            self.close()
-            return replies
-
-
 # ---------------------------------------------------------------- state -----
 class StateStore:
     def __init__(self, host, media_root, config_path=None):
@@ -718,49 +528,77 @@ class StateStore:
         self.lock = threading.RLock()
         self.model = None
         self.model_wakeup = threading.Event()
-        self.data = {"ok": False, "online": False, "host": host, "ts": time.time(),
-                     "last_seen": 0, "cast": {}, "files": []}
+        self.cast_wakeup = threading.Event()
+        self.poll_wakeup = threading.Event()
+        self.stopping = threading.Event()
+        self.cast_lock = threading.Lock()
+        self.data = self._initial_state(host)
         self.renderer = None
-        self.last_upnp = 0
         self.last_seen = 0
+        self.last_reply = 0
         self.failures = 0
-        self.recent = {}
         self.cycle = 0
-        threading.Thread(target=self._loop, daemon=True).start()
-        threading.Thread(target=self._identify_receiver, daemon=True).start()
+        self.recent = {}
+        for worker in (self._loop, self._identify_receiver, self._poll_cast):
+            threading.Thread(target=worker, daemon=True).start()
 
-    def _renderer(self):
+    @staticmethod
+    def _initial_state(host):
+        return {"ok": False, "online": False, "host": host, "ts": time.time(),
+                "last_seen": 0, "cast": {}}
+
+    def _renderer(self, link):
         with self.lock:
-            if self.renderer is None:
-                self.renderer = Renderer(self.host)
-            return self.renderer
+            if self.link is not link:
+                raise ConnectionError("Receiver changed")
+            renderer = self.renderer
+        if renderer is None:
+            renderer = Renderer(link.host)
+            with self.lock:
+                if self.link is not link:
+                    raise ConnectionError("Receiver changed")
+                self.renderer = renderer
+        return renderer
 
     def set_host(self, host):
         host = host.strip()
-        if not re.fullmatch(r"[0-9A-Za-z\.\-]{3,64}", host):
+        if not re.fullmatch(r"[0-9A-Za-z.\-]{3,64}", host):
             raise WebError("invalid_host", WEB_MESSAGES)
-        files_list = self._files()
         with self.lock:
+            config = load_config(self.config_path)
+            config["host"] = host
+            save_config(config, self.config_path)
+            if self.host == host:
+                return
+            previous = (self.link, self.cmd_link)
             self.host = host
-            self.link.close()
             self.link = LiveEiscp(host)
-            self.cmd_link.close()
             self.cmd_link = LiveEiscp(host)
             self.model = None
-            self.model_wakeup.set()
             self.renderer = None
             self.recent.clear()
-            self.last_seen = 0
-            self.failures = 0
-            self.last_upnp = 0
-            self.cycle = 0
-            self.data = {"ok": False, "online": False, "host": host, "ts": time.time(),
-                         "last_seen": 0, "cast": {}, "files": files_list}
-        save_config({"host": host})
+            self.last_seen = self.last_reply = 0
+            self.failures = self.cycle = 0
+            self.data = self._initial_state(host)
+            self.model_wakeup.set()
+            self.cast_wakeup.set()
+            self.poll_wakeup.set()
+        for link in previous:
+            link.retire()
+
+    def close(self):
+        self.stopping.set()
+        self.model_wakeup.set()
+        self.cast_wakeup.set()
+        self.poll_wakeup.set()
+        self.link.retire()
+        self.cmd_link.retire()
 
     def _identify_receiver(self):
-        while True:
+        while not self.stopping.is_set():
             self.model_wakeup.clear()
+            if self.stopping.is_set():
+                break
             with self.lock:
                 host, link, model = self.host, self.link, self.model
             if model is None:
@@ -783,9 +621,11 @@ class StateStore:
                 state[field] = value
         if "MVL" in values and re.fullmatch(r"[0-9A-F]{2}", values["MVL"] or ""):
             state["volume"] = int(values["MVL"], 16)
-        if "TFR" in values and len(values["TFR"] or "") == 6:
-            state["bass"] = _signed_parse(values["TFR"][1:3])
-            state["treble"] = _signed_parse(values["TFR"][4:6])
+        if "TFR" in values:
+            for channel, field in (("B", "bass"), ("T", "treble")):
+                match = re.search(channel + r"(00|[+-][0-9A-F])", values["TFR"])
+                if match:
+                    state[field] = _signed_parse(match[1])
         if "SWL" in values:
             state["sub_level"] = _signed_parse(values["SWL"])
         if "CTL" in values:
@@ -825,74 +665,41 @@ class StateStore:
         elif any(state.get(field) != self.data.get(field) for field in ("input", "mode")):
             state["audio"] = None
 
-    def _files(self):
-        try:
-            found = []
-            for root_dir, _, filenames in os.walk(self.media_root):
-                for fname in filenames:
-                    if os.path.splitext(fname)[1].lower() in MIME:
-                        rel = os.path.relpath(os.path.join(root_dir, fname), self.media_root)
-                        found.append(rel.replace("\\", "/"))
-            return sorted(found)
-        except OSError:
-            return []
-
     def _build(self):
-        start = time.time()
+        start = time.monotonic()
         with self.lock:
             link = self.link
             self.cycle += 1
-            cycle = self.cycle
+            cycle, failures, last_reply = self.cycle, self.failures, self.last_reply
+        full = cycle == 1 or cycle % 15 == 0
+        active = full or failures > 0 or cycle % 4 == 0 or start - last_reply > 10
         values = {}
-        if cycle == 1 or self.failures > 0 or cycle % 15 == 0:
-            values.update(link.batch(FAST_CODES))
-            values.update(link.batch(FULL_CODES))
-        elif cycle % 4 == 0:
-            values.update(link.batch(FAST_CODES))
-        else:
-            for msg in link.listen(0.5):
-                code = msg[:3]
-                values[code] = msg[3:]
-
-        online = bool(values) or (link.sock is not None and self.failures == 0)
-        if online:
-            self.failures = 0
-        else:
-            self.failures = getattr(self, "failures", 0) + 1
-
-        # Operacje I/O (dysk oraz UPnP SOAP) wykonujemy POZA self.lock
-        files_list = self._files()
-        now = time.time()
-        cast_update = None
-        if now - self.last_upnp > 5:
-            self.last_upnp = now
-            if online:
-                try:
-                    renderer = self._renderer()
-                    transport, _ = renderer.transport_info()
-                    position = renderer.position()
-                    cast_update = {
-                        "transport": transport,
-                        "rel": position["rel"],
-                        "duration": position["duration"],
-                        "uri": position["uri"],
-                    }
-                except Exception:  # noqa: BLE001
-                    cast_update = {"transport": "?"}
+        try:
+            if active:
+                values.update(link.batch(FAST_CODES, broadcasts=True))
+                if full and values and link.sock is not None:
+                    values.update(link.batch(FULL_CODES, broadcasts=True))
             else:
-                cast_update = {"transport": "OFFLINE"}
+                for message in link.listen(0.5):
+                    values[message[:3]] = message[3:]
+        except OSError:
+            pass
 
+        now = time.time()
         with self.lock:
             if self.link is not link:
                 return
+            if values:
+                self.last_seen = now
+                self.last_reply = time.monotonic()
+                self.failures = 0
+            elif (active or link.sock is None) and self.last_reply <= start:
+                self.failures += 1
             state = dict(self.data)
             state["host"] = self.host
             state["ts"] = now
-            # pokazujemy OFFLINE dopiero po 3 nieudanych cyklach (~2 s), zeby nie migalo
-            state["online"] = online or self.failures < 3
+            state["online"] = bool(self.last_seen) and self.failures < 3
             state["ok"] = state["online"]
-            if online:
-                self.last_seen = now
             state["last_seen"] = self.last_seen
             self._apply(state, values)
             optimizer_values = values
@@ -905,87 +712,71 @@ class StateStore:
                         if field in MUSIC_OPTIMIZER_CONTEXT and state.get(field) != value:
                             optimizer_values = {}
                         state[field] = value
-                if now - stamp > 6:
+                if time.monotonic() - stamp > 6:
                     self.recent.pop(field, None)
             self._apply_audio(state, values)
             if optimizer_changed_since_poll and all(
                     state.get(field) == self.data.get(field) for field in MUSIC_OPTIMIZER_CONTEXT):
                 optimizer_values = {}
             self._apply_music_optimizer(state, optimizer_values)
-            state["files"] = files_list
-            if cast_update is not None:
-                state["cast"] = cast_update
-            else:
-                state["cast"] = state.get("cast") or {}
+            if not state["online"]:
+                state["cast"] = {"transport": "OFFLINE"}
+            elif not self.data["online"]:
+                self.cast_wakeup.set()
             self.data = state
 
-    def update_cast(self, info):
+    def update_cast(self, info, link, *, require_online=False):
         with self.lock:
-            state = dict(self.data)
-            state["cast"] = info
-            self.data = state
+            if self.link is link and (not require_online or self.data["online"]):
+                self.data = dict(self.data, cast=info)
 
-    def patch_fields(self, fields):
-        """Natychmiast ustawia pola stanu na podstawie wyslanej komendy."""
-        if not fields:
-            return
-        with self.lock:
-            state = dict(self.data)
-            stamp = time.time()
-            for field, value in fields.items():
-                state[field] = value
-                if field in PROTECTED_FIELDS:
-                    self.recent[field] = (value, stamp)
-            self._apply_audio(state, {})
-            self._apply_music_optimizer(state, {})
-            state["online"] = True
-            state["ok"] = True
-            state["ts"] = stamp
-            state["last_seen"] = stamp
-            self.last_seen = stamp
-            self.data = state
+    def _poll_cast(self):
+        while not self.stopping.is_set():
+            self.cast_wakeup.clear()
+            if self.stopping.is_set():
+                break
+            with self.lock:
+                link, online = self.link, self.data["online"]
+            if online and self.cast_lock.acquire(blocking=False):
+                try:
+                    self.update_cast(transport_status(self._renderer(link)), link, require_online=True)
+                except (OSError, WebError):
+                    self.update_cast({"transport": "?"}, link, require_online=True)
+                finally:
+                    self.cast_lock.release()
+            self.cast_wakeup.wait(5)
 
-    def patch(self, messages, *, command_link=None):
-        """Natychmiast aktualizuje cache na podstawie echo odpowiedzi urzadzenia."""
-        if not messages:
-            return
-        values = {}
-        for message in messages:
-            code = message[:3]
-            if code not in values:
-                values[code] = message[3:]
+    def patch(self, messages, *, command_link):
+        values = {message[:3]: message[3:] for message in messages}
         if not values:
             return
         with self.lock:
-            if command_link is not None and command_link is not self.cmd_link:
-                return
+            if command_link is not self.cmd_link:
+                raise ConnectionError("Receiver changed")
             state = dict(self.data)
-            before = {field: state.get(field) for field in PROTECTED_FIELDS}
             self._apply(state, values)
             self._apply_audio(state, values)
             self._apply_music_optimizer(state, values)
-            stamp = time.time()
-            for field in PROTECTED_FIELDS:
-                if state.get(field) != before.get(field):
-                    self.recent[field] = (state[field], stamp)
-            state["online"] = True
-            state["ok"] = True
-            state["ts"] = stamp
-            state["last_seen"] = stamp
-            self.last_seen = stamp
-            self.data = state
+            self.last_reply = time.monotonic()
+            for code, field in (("PWR", "power"), ("MVL", "volume"), ("AMT", "mute"),
+                                ("SLI", "input"), ("LMD", "mode"), ("MOT", "music_optimizer")):
+                if code in values and field in state:
+                    self.recent[field] = (state[field], self.last_reply)
+            self.failures = 0
+            self.last_seen = time.time()
+            if not state["online"]:
+                self.cast_wakeup.set()
+            self.data = dict(state, online=True, ok=True, ts=self.last_seen, last_seen=self.last_seen)
 
     def _loop(self):
-        while True:
-            try:
-                self._build()
-            except Exception:  # noqa: BLE001
-                files_list = self._files()
-                with self.lock:
-                    self.data = {"ok": False, "online": False, "host": self.host,
-                                 "ts": time.time(), "last_seen": self.last_seen,
-                                 "cast": {}, "files": files_list}
-            time.sleep(0.4)
+        while not self.stopping.is_set():
+            self.poll_wakeup.clear()
+            if self.stopping.is_set():
+                break
+            self._build()
+            with self.lock:
+                failures = self.failures
+            self.poll_wakeup.wait(min(8, 0.4 * 2 ** min(failures, 5)))
 
     def snapshot(self):
         with self.lock:
@@ -996,96 +787,91 @@ STATE = None
 
 
 # ----------------------------------------------------------------- HTTP -----
-class Handler(BaseHTTPRequestHandler):
+class Handler(PanelHTTPHandler):
+    discovery_subnet = None
+    discovery_lock = threading.Lock()
     server_version = "onkyo-web/1.1.1"
 
-    def _send(self, body, content_type="application/json; charset=utf-8", code=200, page_language=None):
-        data = body.encode("utf-8") if isinstance(body, str) else body
-        self.send_response(code)
-        self.send_header("Content-Type", content_type)
-        self.send_header("Content-Length", str(len(data)))
-        self.send_header("Cache-Control", "no-store")
-        if page_language:
-            self.send_header("Set-Cookie", language_cookie(page_language))
-        self.end_headers()
-        self.wfile.write(data)
-
-    def _json(self, payload, code=200):
-        self._send(json.dumps(payload, ensure_ascii=False),
-                   "application/json; charset=utf-8", code)
-
     def do_GET(self):
+        if not self.authorized():
+            return
         parsed = urllib.parse.urlparse(self.path)
         language = language_for(urllib.parse.parse_qs(parsed.query), self.headers.get("Cookie"))
         if parsed.path in ("/", "/index.html"):
             self._send(build_html(language), "text/html; charset=utf-8", page_language=language)
         elif parsed.path == "/api/state":
             self._json(STATE.snapshot())
+        elif parsed.path == "/api/files":
+            self.send_library()
         else:
             self._json({"ok": False, "error": WebError("unknown_endpoint").localized(language)}, 404)
 
     def do_POST(self):
+        if not self.authorized():
+            return
+        payload = self.json_body()
+        if payload is None:
+            return
         parsed = urllib.parse.urlparse(self.path)
         language = language_for(urllib.parse.parse_qs(parsed.query), self.headers.get("Cookie"))
-        length = int(self.headers.get("Content-Length") or 0)
-        raw = self.rfile.read(length).decode("utf-8", "replace") if length else "{}"
-        try:
-            payload = json.loads(raw or "{}")
-        except json.JSONDecodeError:
-            payload = {}
         try:
             result = self._dispatch(parsed.path, payload)
-        except Exception as exc:  # noqa: BLE001
+        except WebError as exc:
+            self._json({"ok": False, "error": exc.localized(language)}, 400)
+        except (OSError, ValueError, TypeError) as exc:
             self._json({"ok": False, "error": error_message(exc, language)}, 500)
-            return
-        self._json(result)
+        else:
+            if result is None:
+                self._json({"ok": False, "error": WebError("unknown_endpoint").localized(language)}, 404)
+                return
+            self._json(result)
+
+    def _command(self, payload):
+        command = str(payload.get("cmd", "")).strip().upper()
+        if not re.fullmatch(r"[A-Z0-9]{3}[0-9A-Z+\-]{0,10}", command):
+            raise WebError("invalid_command", WEB_MESSAGES)
+        code, requested = command[:3], command[3:]
+        confirmation = {
+            "LMD": (r"[0-9A-F]{2}", "mode_unavailable"),
+            "MOT": (r"0[01]", "music_optimizer_unavailable"),
+            "MVL": (r"[0-9A-F]{2}", "volume_mismatch"),
+        }.get(code)
+        verify = confirmation and re.fullmatch(confirmation[0], requested)
+        link = STATE.cmd_link
+        try:
+            with link.lock:
+                replies = link.send(command)
+                matching = [item[3:] for item in replies if item.startswith(code)]
+                value = matching[-1] if matching else None
+                if verify and value != requested:
+                    latest = link.batch([code]).get(code) if link.sock is not None else None
+                    if latest is not None:
+                        value = latest
+                        replies.append(code + value)
+                if value is not None:
+                    STATE.patch([code + value], command_link=link)
+        except OSError as exc:
+            key = "wake_failed" if command.startswith("PWR") and command != "PWRQSTN" else "receiver_offline"
+            raise WebError(key, WEB_MESSAGES) from exc
+        if value is None:
+            raise WebError("no_reply", WEB_MESSAGES, command=command)
+        if verify and value != requested:
+            pattern, key = confirmation
+            if value == "N/A" and code != "MVL":
+                raise WebError(key, WEB_MESSAGES, command=command)
+            if not re.fullmatch(pattern, value):
+                key = "command_unavailable" if value == "N/A" else "no_reply"
+                raise WebError(key, WEB_MESSAGES, command=command)
+            if code == "MVL":
+                raise WebError(key, WEB_MESSAGES, actual=int(value, 16), requested=int(requested, 16))
+            raise WebError(key, WEB_MESSAGES, command=command)
+        if value == "N/A" and requested != "QSTN":
+            raise WebError("command_unavailable", WEB_MESSAGES, command=command)
+        return {"ok": True, "command": command, "replies": replies[-4:]}
 
     def _dispatch(self, path, payload):
         if path == "/api/command":
-            command = str(payload.get("cmd", "")).strip().upper()
-            if not re.fullmatch(r"[A-Z0-9]{3}[0-9A-Za-z+\-]{0,10}", command):
-                raise WebError("invalid_command", WEB_MESSAGES)
-            confirmation = {
-                "LMD": (r"LMD[0-9A-F]{2}", "mode_unavailable"),
-                "MOT": (r"MOT0[01]", "music_optimizer_unavailable"),
-            }.get(command[:3])
-            confirmed_command = confirmation and re.fullmatch(confirmation[0], command)
-            link = STATE.cmd_link
-            try:
-                with link.lock:
-                    replies = link.send(command)
-                    if confirmed_command and command not in replies:
-                        code = command[:3]
-                        value = link.batch([code]).get(code)
-                        if value:
-                            replies.append(code + value)
-            except OSError as exc:
-                key = "wake_failed" if command.startswith("PWR") and command != "PWRQSTN" else "receiver_offline"
-                raise WebError(key, WEB_MESSAGES) from exc
-            if confirmed_command:
-                code = command[:3]
-                confirmed = next((item for item in reversed(replies)
-                                  if re.fullmatch(confirmation[0], item)
-                                  or (code == "MOT" and item == "MOTN/A")), None)
-                if confirmed:
-                    STATE.patch([confirmed], command_link=link)
-                if confirmed != command:
-                    key = confirmation[1] if confirmed or code + "N/A" in replies else "no_reply"
-                    raise WebError(key, WEB_MESSAGES, command=command)
-                return {"ok": True, "command": command, "replies": replies[-4:]}
-            STATE.patch(replies)
-            expects_reply = command.startswith("MVL") or command.endswith("QSTN")
-            if not replies or (expects_reply and not any(
-                    reply.startswith(command[:3]) for reply in replies)):
-                raise WebError("no_reply", WEB_MESSAGES, command=command)
-            fields = optimistic_fields(command)
-            if fields:
-                STATE.patch_fields(fields)
-            else:
-                echo = [item for item in replies if item == command]
-                if echo:
-                    STATE.patch(echo)
-            return {"ok": True, "command": command, "replies": replies[-4:]}
+            return self._command(payload)
         if path == "/api/host":
             host = str(payload.get("host", "")).strip()
             if not host:
@@ -1093,55 +879,43 @@ class Handler(BaseHTTPRequestHandler):
             STATE.set_host(host)
             return {"ok": True, "host": host}
         if path == "/api/discover":
-            devices = discover_devices(STATE.host)
-            return {"ok": True, "devices": devices, "current": STATE.host}
-        if path == "/api/cast":
-            name = payload.get("file")
-            url = payload.get("url")
+            if not self.discovery_lock.acquire(blocking=False):
+                raise WebError("discovery_busy", WEB_MESSAGES)
             try:
-                renderer = STATE._renderer()
-            except Exception as exc:  # noqa: BLE001
-                raise WebError("receiver_unreachable", detail=exc) from exc
+                devices = discover_devices(STATE.host, self.discovery_subnet)
+                return {"ok": True, "devices": devices, "current": STATE.host}
+            finally:
+                self.discovery_lock.release()
+        if path in ("/api/cast", "/api/cast/stop", "/api/cast/refresh"):
+            return self._cast(path, payload)
+        return None
+
+    def _cast(self, path, payload):
+        name, url = payload.get("file"), payload.get("url")
+        if path == "/api/cast" and not (name or url):
+            raise WebError("no_cast_target", WEB_MESSAGES)
+        link = STATE.link
+        with STATE.cast_lock:
+            renderer = STATE._renderer(link)
+            if path == "/api/cast/stop":
+                renderer.stop()
+                STATE.update_cast({"transport": "STOPPED"}, link)
+                return {"ok": True}
+            if path == "/api/cast/refresh":
+                STATE.update_cast(transport_status(renderer), link)
+                return STATE.snapshot()
             if url:
-                renderer.set_uri(url, url.rsplit("/", 1)[-1] or "stream", "audio/mpeg")
+                uri = urllib.parse.urlsplit(url)
+                if uri.scheme not in ("http", "https") or not uri.hostname:
+                    raise WebError("invalid_stream_url", WEB_MESSAGES)
+                mime = MIME.get(os.path.splitext(uri.path)[1].lower(), "audio/mpeg")
+                renderer.set_uri(url, os.path.basename(uri.path) or "stream", mime)
                 renderer.play(1)
-                target = url
-            elif name:
-                push_file(STATE.host, STATE.media_root, name, HTTP_MEDIA_PORT)
-                target = name
             else:
-                raise WebError("no_cast_target", WEB_MESSAGES)
-            try:
-                transport, _ = renderer.transport_info()
-                position = renderer.position()
-                STATE.update_cast({"transport": transport, "rel": position["rel"],
-                                   "duration": position["duration"], "uri": position["uri"]})
-            except Exception:  # noqa: BLE001
-                pass
-            return {"ok": True, "cast": target}
-        if path == "/api/cast/stop":
-            try:
-                STATE._renderer().stop()
-            except Exception as exc:  # noqa: BLE001
-                raise WebError("receiver_unreachable", detail=exc) from exc
-            STATE.update_cast({"transport": "STOPPED", "rel": "00:00:00", "duration": "", "uri": ""})
-            return {"ok": True}
-        if path == "/api/cast/refresh":
-            state = STATE.snapshot()
-            try:
-                renderer = STATE._renderer()
-                transport, _ = renderer.transport_info()
-                position = renderer.position()
-                state["cast"] = {"transport": transport, "rel": position["rel"],
-                                 "duration": position["duration"], "uri": position["uri"]}
-            except Exception:  # noqa: BLE001
-                pass
-            return state
-        raise WebError("unknown_endpoint")
-
-    def log_message(self, fmt, *args):
-        pass
-
+                push_file(link.host, STATE.media_root, name, HTTP_MEDIA_PORT, renderer=renderer)
+            STATE.update_cast({"transport": "TRANSITIONING"}, link)
+        STATE.cast_wakeup.set()
+        return {"ok": True, "cast": url or name}
 
 # ------------------------------------------------------------------ HTML ----
 HTML = r"""<!doctype html>
@@ -1370,6 +1144,7 @@ let state = {};
 let volumeDragging = false;
 let volumeTimer = null;
 let volumePending = null;
+let volumeSending = null;
 let hostTyping = false;
 
 function toast(msg, info) {
@@ -1382,25 +1157,34 @@ function toast(msg, info) {
   setTimeout(() => el.remove(), 4800);
 }
 
-async function api(path, payload) {
-  const opts = payload === undefined ? {} : {
+async function api(path, options = {}, quiet = false) {
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), path === "/api/discover" ? 60000 : 30000);
+  try {
+    const res = await fetch(path + "?lang=" + locale, { ...options, signal: controller.signal });
+    const data = await res.json().catch(() => ({ ok: false, error: {{js:bad_response}} }));
+    if (!quiet && (data.ok === false || !res.ok)) toast(data.error || {{js:bad_response}}, true);
+    return res.ok ? data : { ...data, ok: false };
+  } catch (e) {
+    if (!quiet) toast({{js:panel_unreachable}}, true);
+    return null;
+  } finally {
+    clearTimeout(timeout);
+  }
+}
+
+async function post(path, payload = {}) {
+  return await api(path, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(payload)
-  };
-  let res;
-  try { res = await fetch(path + "?lang=" + locale, opts); }
-  catch (e) { toast({{js:panel_unreachable}}, true); return { ok: false }; }
-  let data = null;
-  try { data = await res.json(); } catch (e) { data = { ok: false, error: {{js:bad_response}} }; }
-  if (data && data.ok === false && data.error) toast(data.error, true);
-  return data || { ok: false };
+  }) || { ok: false };
 }
 
 async function cmd(c) {
-  const r = await api("/api/command", { cmd: c });
-  if (r.ok) setTimeout(load, 80);
-  return r;
+  const result = await post("/api/command", { cmd: c });
+  load();
+  return result;
 }
 
 /* Tabs */
@@ -1514,7 +1298,7 @@ function render(s) {
   $("inTxt").textContent = s.input ? (inputs[s.input] || s.input) : "-";
   renderListeningMode(s);
   $("volTxt").textContent = s.volume != null ? s.volume : "-";
-  if (!volumeDragging) {
+  if (!volumeDragging && volumeSending === null && volumePending === null) {
     $("volBig").textContent = s.volume != null ? s.volume : "-";
     $("volRange").value = s.volume != null ? s.volume : 0;
   }
@@ -1559,24 +1343,35 @@ function render(s) {
     $("connHint").className = "mut ok";
     $("connHint").textContent = {{js:connection_active}};
   }
+}
+
+let fileSignature = "";
+function renderFiles(files) {
+  const signature = JSON.stringify(files);
+  if (fileSignature === signature) return;
+  fileSignature = signature;
   const filesEl = $("files");
-  const files = s.files || [];
-  if (filesEl.dataset.sig !== String(files.length) + files.join("|")) {
-    filesEl.dataset.sig = String(files.length) + files.join("|");
-    filesEl.innerHTML = "";
-    if (!files.length) {
-      const empty = document.createElement("div");
-      empty.className = "mut";
-      empty.textContent = {{js:no_files}};
-      filesEl.appendChild(empty);
-    }
-    files.forEach((f) => {
-      const d = document.createElement("div"); d.className = "f";
-      const sp = document.createElement("span"); sp.textContent = f;
-      const b = document.createElement("button"); b.textContent = {{js:cast}}; b.onclick = () => cast(f);
-      d.appendChild(sp); d.appendChild(b); filesEl.appendChild(d);
-    });
+  filesEl.replaceChildren();
+  if (!files.length) {
+    const empty = document.createElement("div");
+    empty.className = "mut";
+    empty.textContent = {{js:no_files}};
+    filesEl.appendChild(empty);
   }
+  files.forEach((f) => {
+    const d = document.createElement("div"); d.className = "f";
+    const sp = document.createElement("span"); sp.textContent = f;
+    const b = document.createElement("button"); b.textContent = {{js:cast}}; b.onclick = () => cast(f);
+    d.appendChild(sp); d.appendChild(b); filesEl.appendChild(d);
+  });
+}
+
+async function loadFiles() {
+  if (!document.hidden) {
+    const files = await api("/api/files", {}, true);
+    if (Array.isArray(files)) renderFiles(files);
+  }
+  setTimeout(loadFiles, 10000);
 }
 
 function sleepKey(v) {
@@ -1596,33 +1391,65 @@ function fmtFreq(f) {
   return n + " kHz AM";
 }
 
+let stateTimer = null;
+let loading = false;
+let reloadQueued = false;
 async function load() {
-  try { render(await api("/api/state")); } catch (e) {}
+  clearTimeout(stateTimer);
+  if (loading) {
+    reloadQueued = true;
+    return;
+  }
+  loading = true;
+  try {
+    if (!document.hidden) {
+      const snapshot = await api("/api/state", {}, true);
+      if (snapshot && typeof snapshot.online === "boolean") {
+        render(snapshot);
+      } else {
+        render({ ...state, online: false, ok: false });
+      }
+    }
+  } finally {
+    loading = false;
+    const delay = reloadQueued ? 0 : document.hidden ? 10000 : 1000;
+    reloadQueued = false;
+    stateTimer = setTimeout(load, delay);
+  }
 }
+document.addEventListener("visibilitychange", () => { if (!document.hidden) load(); });
+
 async function cast(f) {
-  const r = await api("/api/cast", { file: f });
+  const r = await post("/api/cast", { file: f });
   if (r.ok) { toast({{js:casting_file}} + ": " + f, true); load(); }
 }
 
 /* Volume */
-$("volRange").addEventListener("pointerdown", () => { volumeDragging = true; });
 $("volRange").addEventListener("input", (e) => {
   volumeDragging = true;
   $("volBig").textContent = e.target.value;
   $("volTxt").textContent = e.target.value;
-  volumePending = e.target.value;
+  volumePending = e.target.value === volumeSending ? null : e.target.value;
   if (!volumeTimer) volumeTimer = setTimeout(sendVolume, 110);
 });
 $("volRange").addEventListener("change", (e) => {
-  volumePending = e.target.value;
+  volumeDragging = false;
+  volumePending = e.target.value === volumeSending ? null : e.target.value;
   sendVolume();
-  setTimeout(() => { volumeDragging = false; }, 250);
 });
-function sendVolume() {
+$("volRange").addEventListener("pointercancel", () => { volumeDragging = false; });
+async function sendVolume() {
+  clearTimeout(volumeTimer);
   volumeTimer = null;
-  if (volumePending == null) return;
-  const value = volumePending; volumePending = null;
-  cmd("MVL" + HEX(Number(value)));
+  if (volumeSending !== null || volumePending === null) return;
+  volumeSending = volumePending;
+  volumePending = null;
+  try {
+    await cmd("MVL" + HEX(Number(volumeSending)));
+  } finally {
+    volumeSending = null;
+    if (volumePending !== null) sendVolume();
+  }
 }
 
 $("btnOn").onclick = () => cmd("PWR01");
@@ -1671,12 +1498,12 @@ $("btnDirect").onclick = async () => {
 $("btnCastUrl").onclick = async () => {
   const u = $("castUrl").value.trim();
   if (!u) return;
-  const r = await api("/api/cast", { url: u });
+  const r = await post("/api/cast", { url: u });
   if (r.ok) { toast({{js:stream_started}}, true); load(); }
 };
-$("btnCastStop").onclick = async () => { await api("/api/cast/stop"); load(); };
+$("btnCastStop").onclick = async () => { await post("/api/cast/stop"); load(); };
 $("btnRaw").onclick = async () => {
-  const r = await api("/api/command", { cmd: $("rawCmd").value.trim() });
+  const r = await post("/api/command", { cmd: $("rawCmd").value.trim() });
   $("rawOut").textContent = JSON.stringify(r, null, 1);
   load();
 };
@@ -1688,13 +1515,13 @@ $("hostInput").addEventListener("blur", () => { hostTyping = false; });
 $("btnConnect").onclick = async () => {
   const host = $("hostInput").value.trim();
   if (!host) return;
-  const r = await api("/api/host", { host: host });
+  const r = await post("/api/host", { host: host });
   if (r.ok) { hostTyping = false; toast({{js:host_set}} + ": " + r.host, true); load(); }
 };
 $("btnDiscover").onclick = async () => {
   $("discoverInfo").textContent = {{js:searching}};
   const box = $("devices"); box.innerHTML = "";
-  const r = await api("/api/discover");
+  const r = await post("/api/discover");
   $("discoverInfo").textContent = "";
   if (!r.ok) return;
   const devices = r.devices || [];
@@ -1709,7 +1536,7 @@ $("btnDiscover").onclick = async () => {
     b.textContent = d.ip === r.current ? {{js:current}} : {{js:use}};
     b.disabled = d.ip === r.current;
     b.onclick = async () => {
-      const h = await api("/api/host", { host: d.ip });
+      const h = await post("/api/host", { host: d.ip });
       if (h.ok) { toast({{js:host_changed}} + ": " + d.ip, true); load(); }
     };
     row.appendChild(left); row.appendChild(b); box.appendChild(row);
@@ -1730,7 +1557,7 @@ const displayItems = __DISPLAY__;
 const transportStates = __TRANSPORT__;
 
 buildSources();
-load(); setInterval(load, 1000);
+load(); loadFiles();
 </script>
 </body>
 </html>
@@ -1756,27 +1583,36 @@ def build_html(language=DEFAULT_LANGUAGE):
 def main():
     global STATE, MEDIA_ROOT, HTTP_MEDIA_PORT
     parser = argparse.ArgumentParser(description="Web control panel for Onkyo receivers")
-    parser.add_argument("--host", default=load_config().get("host", DEFAULT_HOST))
+    parser.add_argument("--host", help="explicit receiver override")
+    parser.add_argument("--default-host", default=DEFAULT_HOST, help="receiver fallback when no host is saved")
     parser.add_argument("--media", default=os.getcwd())
     parser.add_argument("--ui-port", type=int, default=HTTP_UI_PORT)
     parser.add_argument("--media-port", type=int, default=HTTP_MEDIA_PORT)
-    parser.add_argument("--bind", default="0.0.0.0")
+    parser.add_argument("--bind", help="web panel listening address (default: 127.0.0.1)")
+    parser.add_argument("--media-bind", help="media listening address (defaults to explicit --bind or 0.0.0.0)")
+    parser.add_argument("--discovery-network", type=discovery_network, help="IPv4 subnet for discovery fallback")
     args = parser.parse_args()
 
+    saved_host = load_config().get("host")
+    host = args.host or (saved_host if isinstance(saved_host, str) else None) or args.default_host
     HTTP_MEDIA_PORT = args.media_port
     MEDIA_ROOT = os.path.abspath(args.media)
     if not os.path.isdir(MEDIA_ROOT):
         sys.exit(f"Not a folder: {MEDIA_ROOT}")
 
-    start_http_server(MEDIA_ROOT, args.bind, args.media_port)
-    STATE = StateStore(args.host, MEDIA_ROOT)
+    Handler.library = MediaLibrary(MEDIA_ROOT)
+    Handler.discovery_subnet = args.discovery_network
+    ui_bind = args.bind or "127.0.0.1"
+    media_bind = args.media_bind or args.bind or "0.0.0.0"
+    media_server = start_http_server(MEDIA_ROOT, media_bind, args.media_port)
+    HTTP_MEDIA_PORT = media_server.server_port
+    STATE = StateStore(host, MEDIA_ROOT)
 
-    server = ThreadingHTTPServer((args.bind, args.ui_port), Handler)
-    server.daemon_threads = True
-    ip = local_ip_towards(args.host)
-    print(f"Receiver: {args.host}")
-    print(f"Panel: http://127.0.0.1:{args.ui_port}/ (LAN: http://{ip}:{args.ui_port}/)")
-    print(f"DLNA media server: http://{ip}:{args.media_port}/")
+    server = ThreadingHTTPServer((ui_bind, args.ui_port), Handler)
+    panel_address = "127.0.0.1" if ui_bind == "0.0.0.0" else ui_bind
+    print(f"Receiver: {host}")
+    print(f"Panel: http://{panel_address}:{server.server_port}/ (bind: {ui_bind})")
+    print(f"DLNA media server: {media_bind}:{HTTP_MEDIA_PORT}")
     print(f"Media folder: {MEDIA_ROOT}")
     print("Ctrl+C to stop.")
     try:
@@ -1785,8 +1621,9 @@ def main():
         print("\nStopped.")
     finally:
         server.server_close()
-        STATE.link.close()
-        STATE.cmd_link.close()
+        STATE.close()
+        media_server.shutdown()
+        media_server.server_close()
 
 
 if __name__ == "__main__":

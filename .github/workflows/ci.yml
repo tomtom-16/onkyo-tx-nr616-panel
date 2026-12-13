@@ -11,7 +11,7 @@ permissions:
 
 jobs:
   check:
-    name: Syntax & UI check
+    name: Syntax, HTTP and UI checks
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -36,6 +36,20 @@ jobs:
           for name in ("LiveEiscp", "StateStore", "discover_devices", "Handler", "build_html"):
               assert hasattr(onkyo_web, name), name
           print("imports ok")
+          PY
+
+      - name: HTTP and receiver regression tests
+        run: python -m unittest discover -s tests -v
+
+      - name: Browser action routes
+        run: |
+          python - <<'PY' | node tests/check_ui_routes.js
+          import json
+          import onkyo_cast
+          import onkyo_web
+
+          print(json.dumps({"web": onkyo_web.build_html("fr"),
+                            "cast": onkyo_cast.build_ui_html(language="fr")}))
           PY
 
       - name: Localized HTML and JavaScript for both panels

@@ -61,6 +61,9 @@ WEB_MESSAGES = {
     "control_panel": ("Control panel", "Panel sterowania", "Panneau de commande"),
     "input": ("Input", "Źródło", "Source"),
     "listening_mode": ("Listening mode", "Tryb odsłuchu", "Mode d’écoute"),
+    "active_mode": ("Active mode", "Aktywny tryb", "Mode actif"),
+    "choose_mode": ("Choose a mode", "Wybierz tryb", "Choisir un mode"),
+    "other_modes": ("Other modes", "Inne tryby", "Autres modes"),
     "cast_status": ("Casting", "Przesyłanie", "Diffusion"),
     "main_tab": ("Main", "Główne", "Accueil"),
     "settings": ("Settings", "Ustawienia", "Réglages"),
@@ -213,6 +216,11 @@ WEB_MESSAGES = {
         "Amplituner nie odpowiedział na komendę {command}.",
         "L’ampli-tuner n’a pas répondu à la commande {command}.",
     ),
+    "mode_unavailable": (
+        "Listening mode unavailable right now.",
+        "Tryb odsłuchu jest teraz niedostępny.",
+        "Mode d’écoute indisponible actuellement.",
+    ),
     "host_required": ("Enter an IP address.", "Podaj adres IP.", "Saisissez une adresse IP."),
     "no_cast_target": (
         "Choose a file or enter a stream URL.",
@@ -258,6 +266,20 @@ MODES = {
     "A0": "PLIIx Movie + DSX", "A1": "PLIIx Music + DSX", "A2": "PLIIx Game + DSX",
     "A3": "Neo:6 Cinema + DSX", "A4": "Neo:6 Music + DSX", "A5": "Neural + DSX",
     "A6": "Neural Digital Music + DSX", "A7": "Dolby EX + DSX",
+}
+
+# TX-NR686 selectable modes (manual pp. 75–85). Several codes have different
+# meanings on the TX-NR616. Signal-dependent decoder names come from IFA.
+NR686_MODES = {
+    "00": "Stereo", "01": "Direct", "11": "Pure Audio", "0F": "Mono",
+    "13": "Full Mono", "0C": "AllCh Stereo", "80": "Dolby Surround",
+    "82": "DTS Neural:X", "0D": "Theater-Dimensional", "0B": "TV Logic",
+    "08": "Orchestra", "09": "Unplugged", "0A": "Studio-Mix",
+    "03": "Game-RPG", "05": "Game-Action", "06": "Game-Rock", "0E": "Game-Sports",
+}
+NR686_OTHER_MODES = {
+    "42": "THX Cinema", "44": "THX Music", "45": "THX Games",
+    "50": "THX Select Cinema", "51": "THX Select Music", "52": "THX Select Games",
 }
 
 HDMI_OUT = {
@@ -458,7 +480,7 @@ def discover_devices(host_hint):
     return devices
 
 
-FAST_CODES = ["PWR", "MVL", "AMT", "SLI", "LMD"]
+FAST_CODES = ["PWR", "MVL", "AMT", "SLI", "LMD", "IFA"]
 FULL_CODES = [code for code in QUERY_CODES if code not in FAST_CODES]
 PROTECTED_FIELDS = ("power", "volume", "mute", "input", "mode")
 
@@ -476,8 +498,6 @@ def optimistic_fields(command):
         fields["volume"] = int(text, 16)
     elif code == "SLI" and re.fullmatch(r"[0-9A-F]{2}", text):
         fields["input"] = text
-    elif code == "LMD" and re.fullmatch(r"[0-9A-F]{2}", text):
-        fields["mode"] = text
     elif code == "RAS" and text in ("00", "01"):
         fields["cinema_filter"] = text
     elif code == "HDO" and re.fullmatch(r"[0-9A-F]{2}", text):
@@ -776,6 +796,19 @@ class StateStore:
                 z3[key] = values[code]
         state["z3"] = z3
 
+    def _apply_audio(self, state, values):
+        if state.get("power") == "00":
+            state["audio"] = None
+            return
+        has_current_context = all(
+            values.get(code, state.get(field)) == (state.get(field) or "N/A")
+            for code, field in (("SLI", "input"), ("LMD", "mode")) if code in values
+        )
+        if "IFA" in values and has_current_context:
+            state["audio"] = None if values["IFA"] == "N/A" else values["IFA"]
+        elif any(state.get(field) != self.data.get(field) for field in ("input", "mode")):
+            state["audio"] = None
+
     def _files(self):
         try:
             found = []
@@ -790,19 +823,22 @@ class StateStore:
 
     def _build(self):
         start = time.time()
-        self.cycle += 1
+        with self.lock:
+            link = self.link
+            self.cycle += 1
+            cycle = self.cycle
         values = {}
-        if self.cycle == 1 or self.failures > 0 or self.cycle % 15 == 0:
-            values.update(self.link.batch(FAST_CODES))
-            values.update(self.link.batch(FULL_CODES))
-        elif self.cycle % 4 == 0:
-            values.update(self.link.batch(FAST_CODES))
+        if cycle == 1 or self.failures > 0 or cycle % 15 == 0:
+            values.update(link.batch(FAST_CODES))
+            values.update(link.batch(FULL_CODES))
+        elif cycle % 4 == 0:
+            values.update(link.batch(FAST_CODES))
         else:
-            for msg in self.link.listen(0.5):
+            for msg in link.listen(0.5):
                 code = msg[:3]
                 values[code] = msg[3:]
 
-        online = bool(values) or (self.link.sock is not None and self.failures == 0)
+        online = bool(values) or (link.sock is not None and self.failures == 0)
         if online:
             self.failures = 0
         else:
@@ -831,6 +867,8 @@ class StateStore:
                 cast_update = {"transport": "OFFLINE"}
 
         with self.lock:
+            if self.link is not link:
+                return
             state = dict(self.data)
             state["host"] = self.host
             state["ts"] = now
@@ -841,19 +879,18 @@ class StateStore:
                 self.last_seen = now
             state["last_seen"] = self.last_seen
             self._apply(state, values)
-            if "IFA" in values:
-                state["audio"] = None if values["IFA"] == "N/A" else values["IFA"]
             for field, (value, stamp) in list(self.recent.items()):
                 if stamp > start:
                     state[field] = value
                 if now - stamp > 6:
                     self.recent.pop(field, None)
+            self._apply_audio(state, values)
             state["files"] = files_list
             if cast_update is not None:
                 state["cast"] = cast_update
             else:
                 state["cast"] = state.get("cast") or {}
-            return state
+            self.data = state
 
     def update_cast(self, info):
         with self.lock:
@@ -872,6 +909,7 @@ class StateStore:
                 state[field] = value
                 if field in PROTECTED_FIELDS:
                     self.recent[field] = (value, stamp)
+            self._apply_audio(state, {})
             state["online"] = True
             state["ok"] = True
             state["ts"] = stamp
@@ -894,8 +932,7 @@ class StateStore:
             state = dict(self.data)
             before = {field: state.get(field) for field in PROTECTED_FIELDS}
             self._apply(state, values)
-            if "IFA" in values:
-                state["audio"] = None if values["IFA"] == "N/A" else values["IFA"]
+            self._apply_audio(state, values)
             stamp = time.time()
             for field in PROTECTED_FIELDS:
                 if state.get(field) != before.get(field):
@@ -910,9 +947,7 @@ class StateStore:
     def _loop(self):
         while True:
             try:
-                state = self._build()
-                with self.lock:
-                    self.data = state
+                self._build()
             except Exception:  # noqa: BLE001
                 files_list = self._files()
                 with self.lock:
@@ -979,11 +1014,28 @@ class Handler(BaseHTTPRequestHandler):
             command = str(payload.get("cmd", "")).strip().upper()
             if not re.fullmatch(r"[A-Z0-9]{3}[0-9A-Za-z+\-]{0,10}", command):
                 raise WebError("invalid_command", WEB_MESSAGES)
+            mode_command = re.fullmatch(r"LMD[0-9A-F]{2}", command)
+            link = STATE.cmd_link
             try:
-                replies = STATE.cmd_link.send(command)
+                with link.lock:
+                    replies = link.send(command)
+                    if mode_command and command not in replies:
+                        mode = link.batch(["LMD"]).get("LMD")
+                        if mode:
+                            replies.append("LMD" + mode)
             except OSError as exc:
                 key = "wake_failed" if command.startswith("PWR") and command != "PWRQSTN" else "receiver_offline"
                 raise WebError(key, WEB_MESSAGES) from exc
+            if mode_command:
+                # The receiver may acknowledge a refused selection with N/A or the previous mode.
+                confirmed = next((item for item in reversed(replies)
+                                  if re.fullmatch(r"LMD[0-9A-F]{2}", item)), None)
+                if confirmed:
+                    STATE.patch([confirmed])
+                if confirmed != command:
+                    key = "mode_unavailable" if confirmed or "LMDN/A" in replies else "no_reply"
+                    raise WebError(key, WEB_MESSAGES, command=command)
+                return {"ok": True, "command": command, "replies": replies[-4:]}
             STATE.patch(replies)
             expects_reply = command.startswith("MVL") or command.endswith("QSTN")
             if not replies or (expects_reply and not any(
@@ -1116,7 +1168,7 @@ pre{background:#0a0e13;border:1px solid #222c38;border-radius:8px;padding:10px;f
     <span class="chip">{{power}} <b id="pwrTxt">-</b></span>
     <span class="chip">{{host}} <b id="hostChip">-</b></span>
     <span class="chip">{{input}} <b id="inTxt">-</b></span>
-    <span class="chip">{{listening_mode}} <b id="modeTxt">-</b></span>
+    <span class="chip">{{active_mode}} <b id="modeTxt">-</b></span>
     <span class="chip">{{volume}} <b id="volTxt">-</b></span>
     <span class="chip">{{cast_status}} <b id="castTxt">-</b></span>
   </div>
@@ -1154,7 +1206,7 @@ pre{background:#0a0e13;border:1px solid #222c38;border-radius:8px;padding:10px;f
     <section class="card">
       <h2>{{now_playing}}</h2>
       <div class="mut" id="audioInfo">-</div>
-      <div class="row"><label>{{listening_mode}}</label><select id="selMode"></select></div>
+      <div class="row"><label for="selMode">{{listening_mode}}</label><select id="selMode"></select></div>
       <div class="row"><button id="btnCinema">{{cinema_filter}}</button></div>
       <div class="row"><span class="mut" id="castInfo">-</span></div>
     </section>
@@ -1362,6 +1414,38 @@ function fillSelect(el, items, current) {
   if (want !== undefined && want !== null) { el.value = String(want).toUpperCase(); }
 }
 
+function renderListeningMode(s) {
+  const is686 = /\bTX-NR686\b/i.test(s.model || "");
+  const activeCode = s.online && s.power !== "00" ? s.mode || "" : "";
+  // IFA reports input, format, sample rate, input channels, mode, then output channels.
+  const reportedMode = s.online && s.power !== "00" ? s.audio?.split(",")[4]?.trim() : "";
+  const modeName = reportedMode && !/^(?:N\/A|-)$/i.test(reportedMode) ? reportedMode : "";
+  const fallbackModes = is686 ? modes686 : modes;
+  $("modeTxt").textContent = modeName || fallbackModes[activeCode] || activeCode || "-";
+
+  const select = $("selMode");
+  const profile = is686 ? "686" : "legacy";
+  if (select.dataset.profile !== profile) {
+    select.replaceChildren();
+    if (is686) {
+      const placeholder = new Option({{js:choose_mode}}, "");
+      placeholder.disabled = true;
+      select.add(placeholder);
+      for (const [code, name] of modeItems686) select.add(new Option(name, code));
+      const other = document.createElement("optgroup");
+      other.label = {{js:other_modes}};
+      for (const [code, name] of otherModeItems686) other.append(new Option(name, code));
+      select.append(other);
+    } else {
+      for (const [code, name] of modeItems) select.add(new Option(name, code));
+    }
+    select.dataset.profile = profile;
+  }
+  // Dolby Atmos and DTS:X can share command codes with the selectable upmixers.
+  const nativeMode = is686 && /\b(?:Atmos|DTS:X)\b/i.test(modeName);
+  select.value = !nativeMode && fallbackModes[activeCode] ? activeCode : "";
+}
+
 function ago(ts) {
   if (!ts) return {{js:no_data}};
   const sec = Math.max(0, Math.round(Date.now() / 1000 - ts));
@@ -1389,7 +1473,7 @@ function render(s) {
   $("hostChip").textContent = s.host || "-";
   if (!hostTyping) $("hostInput").value = s.host || "";
   $("inTxt").textContent = s.input ? (inputs[s.input] || s.input) : "-";
-  $("modeTxt").textContent = s.mode ? (modes[s.mode] || s.mode) : "-";
+  renderListeningMode(s);
   $("volTxt").textContent = s.volume != null ? s.volume : "-";
   if (!volumeDragging) {
     $("volBig").textContent = s.volume != null ? s.volume : "-";
@@ -1403,7 +1487,6 @@ function render(s) {
   $("btnCinema").className = s.cinema_filter === "01" ? "on" : "";
   sourceButtons.forEach((b) => b.classList.toggle("on", b.dataset.code === s.input));
   fillSelect($("selInput"), inputItems, s.input);
-  fillSelect($("selMode"), modeItems, s.mode);
   fillSelect($("selHdmi"), hdmiItems, s.hdmi_out);
   fillSelect($("selSleep"), sleepItems, sleepKey(s.sleep));
   fillSelect($("selDisplay"), displayItems, s.display_mode);
@@ -1503,7 +1586,10 @@ $("volUp").onclick = () => cmd("MVLUP");
 $("volDown").onclick = () => cmd("MVLDOWN");
 $("btnMute").onclick = () => cmd(state.mute === "01" ? "AMT00" : "AMT01");
 $("selInput").onchange = (e) => cmd("SLI" + e.target.value);
-$("selMode").onchange = (e) => cmd("LMD" + e.target.value);
+$("selMode").onchange = async (e) => {
+  const result = await cmd("LMD" + e.target.value);
+  if (!result.ok) renderListeningMode(state);
+};
 $("selHdmi").onchange = (e) => cmd("HDO" + e.target.value);
 $("btnCinema").onclick = () => cmd(state.cinema_filter === "01" ? "RAS00" : "RAS01");
 $("btnDimmer").onclick = () => cmd("DIM" + (state.dimmer === "00" ? "01" : "00"));
@@ -1588,6 +1674,9 @@ const inputs = "__INPUTS__";
 const modes = "__MODES__";
 const inputItems = Object.entries(inputs);
 const modeItems = Object.entries(modes);
+const modeItems686 = __MODES_686__;
+const otherModeItems686 = __OTHER_MODES_686__;
+const modes686 = Object.fromEntries([...modeItems686, ...otherModeItems686]);
 const hdmiItems = __HDMI__;
 const sleepItems = __SLEEP__;
 const displayItems = __DISPLAY__;
@@ -1605,6 +1694,8 @@ def build_html(language=DEFAULT_LANGUAGE):
     html = render_page(HTML, language, WEB_MESSAGES)
     html = html.replace('"__INPUTS__"', js_data(INPUTS))
     html = html.replace('"__MODES__"', js_data(MODES))
+    html = html.replace("__MODES_686__", js_data(list(NR686_MODES.items())))
+    html = html.replace("__OTHER_MODES_686__", js_data(list(NR686_OTHER_MODES.items())))
     for token, options in (("__HDMI__", HDMI_OUT), ("__SLEEP__", SLEEP_CHOICES),
                            ("__DISPLAY__", DISPLAY_CHOICES)):
         html = html.replace(token, js_data([(code, translate(labels, language))

@@ -10,9 +10,8 @@ Wszystko poniżej sprawdzone empirycznie na żywo, nie przepisane z dokumentacji
 49 53 43 50              "ISCP"
 00 00 00 10              rozmiar nagłówka = 16 (stały)
 LL LL LL LL              długość danych (payload) w big-endian
-01 00 00 00              wersja
-00 00 00 1D              reserved (3) + typ urządzenia 0x1D (amplituner)
-<payload>                np. "!1PWRQSTN\r\n"
+01 00 00 00              wersja (1) + reserved (3)
+<payload>                np. "!1PWRQSTN\r"
 ```
 
 Payload **musi** mieć prefiks `!1` (strefa główna). Bez niego amplituner milczy.

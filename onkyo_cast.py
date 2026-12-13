@@ -88,24 +88,18 @@ MIME = {
 
 # ---------------------------------------------------------------- eISCP ----
 
+def eiscp_packet(command):
+    """Encode an ISCP command with a 16-byte Ethernet header."""
+    text = command if command.startswith("!") else "!1" + command
+    payload = text.encode("ascii") + b"\r"
+    return struct.pack(">4sIIB3x", b"ISCP", 16, len(payload), 1) + payload
+
+
 class Eiscp:
-    """Minimal eISCP client (send '!1<CMD>\r\n', parse replies)."""
+    """Minimal eISCP client."""
 
     def __init__(self, host, port=EISCP_PORT, timeout=3.0):
         self.host, self.port, self.timeout = host, port, timeout
-
-    def _packet(self, command):
-        # The receiver only answers commands prefixed with "!1" (unit 1).
-        text = command if command.startswith("!") else "!1" + command
-        payload = text.encode("ascii") + b"\r\n"
-        return (
-            b"ISCP"
-            + struct.pack(">I", 16)
-            + struct.pack(">I", len(payload))
-            + b"\x01\x00\x00\x00"
-            + b"\x00\x00\x00\x1d"
-            + payload
-        )
 
     def command(self, command):
         """Send one command, return list of reply strings (without the !1 prefix)."""
@@ -113,7 +107,7 @@ class Eiscp:
         sock.settimeout(self.timeout)
         replies = []
         try:
-            sock.sendall(self._packet(command))
+            sock.sendall(eiscp_packet(command))
             buffer = b""
             deadline = time.time() + self.timeout
             while time.time() < deadline:
@@ -158,7 +152,7 @@ class Eiscp:
         results = {}
         try:
             for code in codes:
-                sock.sendall(self._packet(code + "QSTN"))
+                sock.sendall(eiscp_packet(code + "QSTN"))
                 time.sleep(0.12)
             buffer = b""
             deadline = time.time() + self.timeout

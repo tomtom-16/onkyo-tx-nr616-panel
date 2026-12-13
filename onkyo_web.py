@@ -17,6 +17,7 @@ import json
 import mimetypes
 import os
 import re
+import select
 import socket
 import struct
 import sys
@@ -35,6 +36,7 @@ from onkyo_cast import (  # noqa: E402
     Eiscp,
     MIME,
     Renderer,
+    eiscp_packet,
     extract,
     local_ip_towards,
     push_file,
@@ -332,12 +334,6 @@ class LiveEiscp:
         self.lock = threading.RLock()
 
     # -- niskopoziomowe -------------------------------------------------
-    def _packet(self, command):
-        text = command if command.startswith("!") else "!1" + command
-        payload = text.encode("ascii") + b"\r\n"
-        return (b"ISCP" + struct.pack(">I", 16) + struct.pack(">I", len(payload))
-                + b"\x01\x00\x00\x00" + b"\x00\x00\x00\x1d" + payload)
-
     def _connect(self):
         if self.sock is not None:
             return
@@ -419,7 +415,7 @@ class LiveEiscp:
             for _attempt in range(2):
                 try:
                     for code in pending:
-                        self.sock.sendall(self._packet(code + "QSTN"))
+                        self.sock.sendall(eiscp_packet(code + "QSTN"))
                         time.sleep(0.04)
                 except OSError:
                     self.close()
@@ -446,27 +442,44 @@ class LiveEiscp:
                     break
             return result
 
-    def send(self, command, wait=0.5):
+    def _discard_command_backlog(self):
+        # Idle receivers can close the socket with notifications still queued.
+        for _ in range(16):
+            try:
+                readable, _, _ = select.select([self.sock], [], [], 0)
+                if not readable:
+                    return
+                chunk = self.sock.recv(4096)
+            except OSError:
+                break
+            if not chunk:
+                break
+            self.buffer += chunk
+            self._drain()
+        else:
+            return
+        self.close()
+
+    def send(self, command, wait=0.8):
         """Wyslij komende (np. 'MVL32') i zwroc liste odpowiedzi."""
         with self.lock:
+            if self.sock is not None:
+                self._discard_command_backlog()
             self._connect()
             if self.sock is None:
                 raise RuntimeError("brak polaczenia z amplitunerem")
             try:
-                self.sock.sendall(self._packet(command))
+                self.sock.sendall(eiscp_packet(command))
             except OSError:
                 self.close()
                 raise
             replies = []
             expected = command[:3]
-            started = time.time()
-            deadline = started + wait
-            while time.time() < deadline:
+            deadline = time.monotonic() + wait
+            while time.monotonic() < deadline:
                 try:
                     chunk = self.sock.recv(4096)
                 except socket.timeout:
-                    if replies:
-                        break
                     continue
                 except OSError:
                     self.close()
@@ -478,9 +491,8 @@ class LiveEiscp:
                 batch = self._drain()
                 replies.extend(batch)
                 if any(item.startswith(expected) for item in batch):
-                    break
-                if replies and time.time() - started > 0.2:
-                    break
+                    return replies
+            self.close()
             return replies
 
 
@@ -770,8 +782,10 @@ class Handler(BaseHTTPRequestHandler):
                             "Setup > Network > Network Standby > On, żeby panel mógł go obudzić.")
                 raise RuntimeError(f"brak łączności z amplitunerem.{hint}") from exc
             STATE.patch(replies)
-            if not replies:
-                raise RuntimeError("amplituner nie odpowiedział (offline?)")
+            expects_reply = command.startswith("MVL") or command.endswith("QSTN")
+            if not replies or (expects_reply and not any(
+                    reply.startswith(command[:3]) for reply in replies)):
+                raise RuntimeError(f"Brak odpowiedzi amplitunera na {command}.")
             fields = optimistic_fields(command)
             if fields:
                 STATE.patch_fields(fields)

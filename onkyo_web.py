@@ -23,7 +23,6 @@ import struct
 import sys
 import threading
 import time
-import urllib.error
 import urllib.parse
 import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -37,9 +36,9 @@ from onkyo_cast import (  # noqa: E402
     MIME,
     Renderer,
     eiscp_packet,
-    extract,
     local_ip_towards,
     push_file,
+    receiver_description,
     start_http_server,
 )
 from onkyo_i18n import (  # noqa: E402
@@ -367,12 +366,8 @@ def _describe(ip):
         with urllib.request.urlopen(
                 f"http://{ip}:{UPNP_PORT}/upnp_descriptor_0", timeout=1.5) as response:
             xml = response.read().decode("utf-8", "replace")
-        info.update({
-            "model": extract(xml, "modelName"),
-            "friendly": extract(xml, "friendlyName"),
-            "manufacturer": extract(xml, "manufacturer"),
-        })
-        if _is_onkyo(info):
+        info.update(receiver_description(xml))
+        if _is_onkyo(info) and info["model"]:
             return info
     except Exception:  # noqa: BLE001
         pass
@@ -386,7 +381,7 @@ def _describe(ip):
             return info
     except Exception:  # noqa: BLE001
         pass
-    return None
+    return info if _is_onkyo(info) else None
 
 
 def _ssdp_candidates(timeout=1.6):
@@ -694,6 +689,8 @@ class StateStore:
         self.link = LiveEiscp(host)
         self.cmd_link = LiveEiscp(host)
         self.lock = threading.RLock()
+        self.model = None
+        self.model_wakeup = threading.Event()
         self.data = {"ok": False, "online": False, "host": host, "ts": time.time(),
                      "last_seen": 0, "cast": {}, "files": []}
         self.renderer = None
@@ -703,6 +700,7 @@ class StateStore:
         self.recent = {}
         self.cycle = 0
         threading.Thread(target=self._loop, daemon=True).start()
+        threading.Thread(target=self._identify_receiver, daemon=True).start()
 
     def _renderer(self):
         with self.lock:
@@ -721,6 +719,8 @@ class StateStore:
             self.link = LiveEiscp(host)
             self.cmd_link.close()
             self.cmd_link = LiveEiscp(host)
+            self.model = None
+            self.model_wakeup.set()
             self.renderer = None
             self.recent.clear()
             self.last_seen = 0
@@ -730,6 +730,19 @@ class StateStore:
             self.data = {"ok": False, "online": False, "host": host, "ts": time.time(),
                          "last_seen": 0, "cast": {}, "files": files_list}
         save_config({"host": host})
+
+    def _identify_receiver(self):
+        while True:
+            self.model_wakeup.clear()
+            with self.lock:
+                host, link, model = self.host, self.link, self.model
+            if model is None:
+                info = _describe(host)
+                model = info and info.get("model")
+                with self.lock:
+                    if self.link is link:
+                        self.model = model
+            self.model_wakeup.wait(None if model else 10)
 
     def _apply(self, state, values):
         mapping = {"PWR": "power", "AMT": "mute", "SLI": "input", "LMD": "mode",
@@ -910,7 +923,7 @@ class StateStore:
 
     def snapshot(self):
         with self.lock:
-            return dict(self.data)
+            return dict(self.data, host=self.host, model=self.model)
 
 
 STATE = None
@@ -1047,7 +1060,7 @@ HTML = r"""<!doctype html>
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Onkyo TX-NR616 - {{control_panel}}</title>
+<title>Onkyo - {{control_panel}}</title>
 <style>
 :root{--bg:#0d1117;--card:#161b22;--card2:#1c2430;--line:#2a3441;--tx:#e6edf3;--mut:#8b98a8;--acc:#3fb6f0;--ok:#3fb950;--warn:#d29922;--bad:#f85149}
 *{box-sizing:border-box}
@@ -1097,7 +1110,7 @@ pre{background:#0a0e13;border:1px solid #222c38;border-radius:8px;padding:10px;f
 </head>
 <body>
 <header>
-  <h1>Onkyo TX-NR616</h1>
+  <h1 id="receiverTitle">Onkyo</h1>
   <div class="chips">
     <span class="chip"><span class="dot off" id="onDot"></span><b id="onTxt">-</b></span>
     <span class="chip">{{power}} <b id="pwrTxt">-</b></span>
@@ -1359,6 +1372,10 @@ function ago(ts) {
 
 function render(s) {
   state = s;
+  const model = s.model;
+  const name = !model ? "Onkyo" : /^Onkyo\b/i.test(model) ? model : "Onkyo " + model;
+  $("receiverTitle").textContent = name;
+  document.title = name + " - " + {{js:control_panel}};
   const online = !!s.online;
   $("onDot").className = "dot" + (online ? "" : " off");
   $("onTxt").textContent = online ? {{js:online}} : {{js:offline}};
@@ -1600,7 +1617,7 @@ def build_html(language=DEFAULT_LANGUAGE):
 
 def main():
     global STATE, MEDIA_ROOT, HTTP_MEDIA_PORT
-    parser = argparse.ArgumentParser(description="Panel WWW do Onkyo TX-NR616")
+    parser = argparse.ArgumentParser(description="Panel WWW do amplitunerów Onkyo")
     parser.add_argument("--host", default=load_config().get("host", DEFAULT_HOST))
     parser.add_argument("--media", default=os.getcwd())
     parser.add_argument("--ui-port", type=int, default=HTTP_UI_PORT)

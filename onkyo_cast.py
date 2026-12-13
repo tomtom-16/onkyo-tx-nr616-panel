@@ -37,6 +37,7 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+from html import unescape
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from xml.sax.saxutils import escape
 
@@ -235,9 +236,18 @@ def extract(xml, tag):
     return match.group(1) if match else None
 
 
+def receiver_description(xml):
+    return {
+        key: unescape(extract(xml, tag) or "").strip() or None
+        for key, tag in (("model", "modelName"), ("friendly", "friendlyName"),
+                         ("manufacturer", "manufacturer"))
+    }
+
+
 class Renderer:
     def __init__(self, host):
         self.host = host
+        self.model = None
         self.controls = {}
         self._discover()
 
@@ -247,6 +257,7 @@ class Renderer:
                 f"http://{self.host}:{UPNP_PORT}/upnp_descriptor_0", timeout=4
             ) as response:
                 xml = response.read().decode("utf-8", "replace")
+            self.model = receiver_description(xml)["model"]
             for block in re.findall(r"<service>(.*?)</service>", xml, re.S):
                 service_type = extract(block, "serviceType")
                 control_url = extract(block, "controlURL")
@@ -634,7 +645,7 @@ UI_HTML = """<!doctype html>
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Onkyo TX-NR616 — {{title}}</title>
+<title>Onkyo — {{title}}</title>
 <style>
   body { font-family: system-ui, sans-serif; background: #121418; color: #e2e8f0; max-width: 720px; margin: 24px auto; padding: 0 16px; }
   .card { background: #1e2229; border-radius: 10px; padding: 16px; margin-bottom: 16px; }
@@ -647,7 +658,7 @@ UI_HTML = """<!doctype html>
 </style>
 </head>
 <body>
-  <h1>Onkyo TX-NR616 — {{title}}</h1>
+  <h1 id="receiverTitle">Onkyo — {{title}}</h1>
   <div class="language-control">{{language_control}}</div>
   <div class="card">
     <div id="info">{{connecting}}</div>
@@ -696,6 +707,11 @@ function showError(message, polling) {
   error.dataset.polling = polling;
 }
 function render(d) {
+  if (d.model) {
+    const name = /^Onkyo\b/i.test(d.model) ? d.model : 'Onkyo ' + d.model;
+    document.title = document.getElementById('receiverTitle').textContent =
+      name + ' — ' + {{js:title}};
+  }
   const power = d.power === '01' ? {{js:power_on}} : d.power === '00' ? {{js:standby}} : {{js:unknown}};
   const transport = transportStates[d.transport] || d.transport || {{js:unknown}};
   const position = d.rel ? ` (${d.rel} / ${d.duration ?? ''})` : '';
@@ -750,6 +766,7 @@ def build_status(host, media_root):
     }
     try:
         renderer = Renderer(host)
+        status["model"] = renderer.model
         state, _ = renderer.transport_info()
         position = renderer.position()
         status.update({

@@ -42,10 +42,186 @@ from onkyo_cast import (  # noqa: E402
     push_file,
     start_http_server,
 )
+from onkyo_i18n import (  # noqa: E402
+    DEFAULT_LANGUAGE,
+    TRANSPORT_STATES,
+    WebError,
+    error_message,
+    js_data,
+    language_cookie,
+    language_for,
+    render_page,
+    translate,
+)
 
 HTTP_MEDIA_PORT = 8765          # serwer plikow dla DLNA
 HTTP_UI_PORT = 8770             # panel WWW
 MEDIA_ROOT = os.getcwd()
+
+WEB_MESSAGES = {
+    "control_panel": ("Control panel", "Panel sterowania", "Panneau de commande"),
+    "input": ("Input", "Źródło", "Source"),
+    "listening_mode": ("Listening mode", "Tryb odsłuchu", "Mode d’écoute"),
+    "cast_status": ("Casting", "Przesyłanie", "Diffusion"),
+    "main_tab": ("Main", "Główne", "Accueil"),
+    "settings": ("Settings", "Ustawienia", "Réglages"),
+    "main_zone": ("Main zone", "Strefa główna", "Zone principale"),
+    "all_off": ("All off", "Wyłącz wszystko", "Tout éteindre"),
+    "mute": ("Mute", "Wycisz", "Couper le son"),
+    "source_hint": (
+        "These sources match the inputs on the front panel of this receiver.",
+        "Te źródła odpowiadają wejściom na przednim panelu amplitunera.",
+        "Ces sources correspondent aux entrées de la façade de cet ampli-tuner.",
+    ),
+    "now_playing": ("Now playing", "Teraz odtwarzane", "Lecture en cours"),
+    "cinema_filter": ("Cinema Filter", "Filtr kinowy", "Filtre cinéma"),
+    "dlna_cast": ("DLNA casting", "Przesyłanie DLNA", "Diffusion DLNA"),
+    "cast_url_button": ("Cast stream", "Odtwórz strumień", "Diffuser le flux"),
+    "connection": ("Connection", "Połączenie", "Connexion"),
+    "connect": ("Connect", "Połącz", "Connecter"),
+    "discover": (
+        "Find receivers on the network",
+        "Szukaj amplitunera w sieci",
+        "Rechercher sur le réseau",
+    ),
+    "checking": ("Checking…", "Sprawdzanie…", "Vérification…"),
+    "network_standby": ("Wake from standby", "Wybudzanie z trybu czuwania", "Réveil par le réseau"),
+    "speaker_levels": ("Speaker levels", "Poziomy głośników", "Niveaux des enceintes"),
+    "subwoofer": ("Subwoofer", "Subwoofer", "Caisson de basses"),
+    "center": ("Center speaker", "Głośnik centralny", "Enceinte centrale"),
+    "tone": ("Tone", "Barwa dźwięku", "Tonalité"),
+    "bass": ("Bass", "Tony niskie", "Graves"),
+    "treble": ("Treble", "Tony wysokie", "Aigus"),
+    "tone_hint": (
+        "Bass and treble adjustment from −10 to +10 dB for the front speakers.",
+        "Regulacja niskich i wysokich tonów od −10 do +10 dB dla głośników przednich.",
+        "Réglage des graves et des aigus de −10 à +10 dB sur les enceintes avant.",
+    ),
+    "display_settings": (
+        "Sleep timer, display and HDMI output",
+        "Wyłącznik czasowy, wyświetlacz i wyjście HDMI",
+        "Minuterie, afficheur et sortie HDMI",
+    ),
+    "sleep_timer": ("Sleep timer", "Wyłącznik czasowy", "Minuterie de veille"),
+    "display": ("Display", "Wyświetlacz", "Afficheur"),
+    "hdmi_out": ("HDMI output", "Wyjście HDMI", "Sortie HDMI"),
+    "dimmer": ("Dimmer", "Jasność", "Luminosité"),
+    "all_inputs": ("Inputs (full list)", "Źródła (pełna lista)", "Sources (liste complète)"),
+    "input_hint": (
+        "The source buttons are available on the Main tab.",
+        "Przyciski wyboru źródła znajdziesz na karcie Główne.",
+        "Les boutons de la section Source sont accessibles depuis l’accueil.",
+    ),
+    "zone_2": ("Zone 2", "Strefa 2", "Zone 2"),
+    "zone_3": ("Zone 3", "Strefa 3", "Zone 3"),
+    "power_off": ("Off", "Wyłącz", "Arrêt"),
+    "tuner": ("Tuner", "Tuner", "Radio"),
+    "frequency": ("Frequency", "Częstotliwość", "Fréquence"),
+    "preset": ("Preset", "Zapisana stacja", "Station mémorisée"),
+    "tune": ("Tune", "Dostrój", "Régler"),
+    "information": ("Information", "Informacje", "Informations"),
+    "console": ("eISCP console", "Konsola eISCP", "Console eISCP"),
+    "send": ("Send", "Wyślij", "Envoyer"),
+    "ready": ("Ready", "Gotowe", "Prêt"),
+    "stream_url": ("Stream URL (http…)", "Adres URL strumienia (http…)", "URL du flux (http…)"),
+    "host_placeholder": (
+        "IP address, e.g. 192.168.1.34",
+        "Adres IP, np. 192.168.1.34",
+        "Adresse IP, ex. 192.168.1.34",
+    ),
+    "frequency_placeholder": (
+        "E.g. 08750 (FM) / 00522 (AM)",
+        "Np. 08750 (FM) / 00522 (AM)",
+        "Ex. 08750 (FM) / 00522 (AM)",
+    ),
+    "command_placeholder": (
+        "E.g. PWRQSTN, MVL32, TCL000…",
+        "Np. PWRQSTN, MVL32, TCL000…",
+        "Ex. PWRQSTN, MVL32, TCL000…",
+    ),
+    "standby_setup": (
+        "To turn on the receiver from the web panel, enable network standby in the receiver menu on your TV:",
+        "Aby włączać amplituner z panelu, aktywuj funkcję Network Standby w menu amplitunera na telewizorze:",
+        "Pour allumer l’ampli-tuner depuis le panneau, activez la veille réseau dans le menu affiché sur le téléviseur :",
+    ),
+    "standby_hint": (
+        "The panel then shows “Standby” and “Online”. If network standby is disabled, use the remote to turn the receiver back on.",
+        "Panel pokaże wtedy „Tryb czuwania” i „Połączono”. Jeśli funkcja Network Standby jest wyłączona, włącz amplituner pilotem.",
+        "Le panneau affiche alors « Veille » et « En ligne ». Si la veille réseau est désactivée, utilisez la télécommande pour rallumer l’ampli-tuner.",
+    ),
+    "speaker_setup": (
+        "To adjust the front and surround speaker levels, open the receiver menu:",
+        "Aby ustawić poziomy głośników przednich i surround, otwórz menu amplitunera:",
+        "Pour régler le niveau des enceintes avant et surround, ouvrez le menu de l’ampli-tuner :",
+    ),
+    "speaker_hint": (
+        "and select a speaker with the remote. Use this panel to adjust the subwoofer and center speaker.",
+        "i wybierz głośnik pilotem. Poziomy subwoofera i głośnika centralnego możesz ustawić w panelu.",
+        "puis sélectionnez une enceinte avec la télécommande. Le panneau permet de régler le caisson de basses et l’enceinte centrale.",
+    ),
+    "no_data": ("no data", "brak danych", "aucune donnée"),
+    "just_now": ("just now", "przed chwilą", "à l’instant"),
+    "no_connection": ("No connection", "Brak połączenia", "Hors connexion"),
+    "connection_active": ("Connection active.", "Połączenie aktywne.", "Connexion active."),
+    "no_signal": ("no signal", "brak sygnału", "aucun signal"),
+    "stream_started": (
+        "Stream started.",
+        "Rozpoczęto odtwarzanie strumienia.",
+        "Diffusion du flux lancée.",
+    ),
+    "searching": ("Searching…", "Wyszukiwanie…", "Recherche…"),
+    "none_found": (
+        "No receivers found on the network.",
+        "Nie znaleziono amplitunera w sieci.",
+        "Aucun ampli-tuner trouvé sur le réseau.",
+    ),
+    "device": ("Device", "Urządzenie", "Appareil"),
+    "current": ("Current", "Bieżący", "Actuel"),
+    "use": ("Use", "Wybierz", "Sélectionner"),
+    "last_response": ("Last response", "Ostatnia odpowiedź", "Dernière réponse"),
+    "status": ("status", "stan", "état"),
+    "connection_hint": (
+        "The receiver is not responding. Check its power or enable network standby (SETUP > Network > Network Standby > On). If its IP address changed, search the network.",
+        "Amplituner nie odpowiada. Sprawdź zasilanie lub włącz funkcję Network Standby (SETUP > Network > Network Standby > On). Jeśli adres IP się zmienił, wyszukaj amplituner w sieci.",
+        "L’ampli-tuner ne répond pas. Vérifiez son alimentation ou activez la veille réseau (SETUP > Network > Network Standby > On). Si son adresse IP a changé, lancez une recherche sur le réseau.",
+    ),
+    "casting_file": ("Casting", "Przesyłanie", "Diffusion lancée"),
+    "host_set": ("Address saved", "Zapisano adres", "Adresse enregistrée"),
+    "host_changed": ("Switched to", "Przełączono na", "Connexion à"),
+    "receivers_found": ("Devices found", "Znaleziono urządzenia", "Appareils trouvés"),
+    "invalid_host": (
+        "Invalid network address.",
+        "Nieprawidłowy adres sieciowy.",
+        "Adresse réseau invalide.",
+    ),
+    "invalid_command": (
+        "Invalid eISCP command.",
+        "Nieprawidłowa komenda eISCP.",
+        "Commande eISCP invalide.",
+    ),
+    "receiver_offline": (
+        "Could not reach the receiver.",
+        "Brak połączenia z amplitunerem.",
+        "Impossible de joindre l’ampli-tuner.",
+    ),
+    "wake_failed": (
+        "Could not reach the receiver. Turn it on with the remote, then enable network standby in Setup > Network > Network Standby > On.",
+        "Brak połączenia z amplitunerem. Włącz go pilotem, a następnie ustaw Setup > Network > Network Standby > On.",
+        "Impossible de joindre l’ampli-tuner. Allumez-le avec la télécommande, puis activez la veille réseau dans Setup > Network > Network Standby > On.",
+    ),
+    "no_reply": (
+        "The receiver did not reply to {command}.",
+        "Amplituner nie odpowiedział na komendę {command}.",
+        "L’ampli-tuner n’a pas répondu à la commande {command}.",
+    ),
+    "host_required": ("Enter an IP address.", "Podaj adres IP.", "Saisissez une adresse IP."),
+    "no_cast_target": (
+        "Choose a file or enter a stream URL.",
+        "Wybierz plik lub podaj adres URL strumienia.",
+        "Choisissez un fichier ou saisissez l’URL d’un flux.",
+    ),
+}
+
 
 # --------------------------------------------------------------- katalogi ---
 INPUTS = {
@@ -86,15 +262,28 @@ MODES = {
 }
 
 HDMI_OUT = {
-    "00": "Brak (analogowo)", "01": "Main", "02": "Sub", "03": "Main+Sub",
-    "04": "Both (Main)", "05": "Both (Sub)",
+    "00": ("None (analog)", "Brak (analogowe)", "Aucune (analogique)"),
+    "01": ("Main", "Główne", "Principale"),
+    "02": ("Sub", "Dodatkowe", "Secondaire"),
+    "03": ("Main + Sub", "Główne + dodatkowe", "Principale + secondaire"),
+    "04": ("Both (Main)", "Oba (główne)", "Les deux (principale)"),
+    "05": ("Both (Sub)", "Oba (dodatkowe)", "Les deux (secondaire)"),
 }
 
 DIMMER = {"00": "Bright", "01": "Dim", "02": "Dark", "03": "Shut-off", "08": "Bright + LED off"}
 
-SLEEP_CHOICES = [("OFF", "Wyłączony"), ("1E", "30 min"), ("3C", "60 min"), ("5A", "90 min")]
-SLEEP_LABELS = {"OFF": "Wyłączony", "1E": "30 min", "3C": "60 min", "5A": "90 min",
-                "00": "Wyłączony", "30": "48 min", "60": "96 min"}
+SLEEP_CHOICES = {
+    "OFF": ("Off", "Wyłączony", "Désactivée"),
+    "1E": ("30 min", "30 min", "30 min"),
+    "3C": ("60 min", "60 min", "60 min"),
+    "5A": ("90 min", "90 min", "90 min"),
+}
+DISPLAY_CHOICES = {
+    "00": ("1 line", "1 linia", "1 ligne"),
+    "01": ("2 lines", "2 linie", "2 lignes"),
+    "02": ("Digital format", "Format cyfrowy", "Format numérique"),
+    "03": ("Video format", "Format wideo", "Format vidéo"),
+}
 
 # kody odpytywane cyklicznie (tylko te, ktore ten egzemplarz obsluguje)
 QUERY_CODES = [
@@ -467,7 +656,7 @@ class LiveEiscp:
                 self._discard_command_backlog()
             self._connect()
             if self.sock is None:
-                raise RuntimeError("brak polaczenia z amplitunerem")
+                raise ConnectionError("Could not reach the receiver.")
             try:
                 self.sock.sendall(eiscp_packet(command))
             except OSError:
@@ -524,7 +713,7 @@ class StateStore:
     def set_host(self, host):
         host = host.strip()
         if not re.fullmatch(r"[0-9A-Za-z\.\-]{3,64}", host):
-            raise RuntimeError("nieprawidlowy adres")
+            raise WebError("invalid_host", WEB_MESSAGES)
         files_list = self._files()
         with self.lock:
             self.host = host
@@ -731,12 +920,14 @@ STATE = None
 class Handler(BaseHTTPRequestHandler):
     server_version = "onkyo-web/1.1.1"
 
-    def _send(self, body, content_type="application/json; charset=utf-8", code=200):
+    def _send(self, body, content_type="application/json; charset=utf-8", code=200, page_language=None):
         data = body.encode("utf-8") if isinstance(body, str) else body
         self.send_response(code)
         self.send_header("Content-Type", content_type)
         self.send_header("Content-Length", str(len(data)))
         self.send_header("Cache-Control", "no-store")
+        if page_language:
+            self.send_header("Set-Cookie", language_cookie(page_language))
         self.end_headers()
         self.wfile.write(data)
 
@@ -746,15 +937,17 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_GET(self):
         parsed = urllib.parse.urlparse(self.path)
+        language = language_for(urllib.parse.parse_qs(parsed.query), self.headers.get("Cookie"))
         if parsed.path in ("/", "/index.html"):
-            self._send(HTML, "text/html; charset=utf-8")
+            self._send(build_html(language), "text/html; charset=utf-8", page_language=language)
         elif parsed.path == "/api/state":
             self._json(STATE.snapshot())
         else:
-            self._json({"ok": False, "error": "unknown endpoint"}, 404)
+            self._json({"ok": False, "error": WebError("unknown_endpoint").localized(language)}, 404)
 
     def do_POST(self):
         parsed = urllib.parse.urlparse(self.path)
+        language = language_for(urllib.parse.parse_qs(parsed.query), self.headers.get("Cookie"))
         length = int(self.headers.get("Content-Length") or 0)
         raw = self.rfile.read(length).decode("utf-8", "replace") if length else "{}"
         try:
@@ -764,7 +957,7 @@ class Handler(BaseHTTPRequestHandler):
         try:
             result = self._dispatch(parsed.path, payload)
         except Exception as exc:  # noqa: BLE001
-            self._json({"ok": False, "error": str(exc)}, 500)
+            self._json({"ok": False, "error": error_message(exc, language)}, 500)
             return
         self._json(result)
 
@@ -772,20 +965,17 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/command":
             command = str(payload.get("cmd", "")).strip().upper()
             if not re.fullmatch(r"[A-Z0-9]{3}[0-9A-Za-z+\-]{0,10}", command):
-                raise RuntimeError("nieprawidlowa komenda")
+                raise WebError("invalid_command", WEB_MESSAGES)
             try:
                 replies = STATE.cmd_link.send(command)
             except OSError as exc:
-                hint = ""
-                if command.startswith("PWR") and command != "PWRQSTN":
-                    hint = (" Amplituner jest w standby bez aktywnej sieci — włącz go pilotem i ustaw "
-                            "Setup > Network > Network Standby > On, żeby panel mógł go obudzić.")
-                raise RuntimeError(f"brak łączności z amplitunerem.{hint}") from exc
+                key = "wake_failed" if command.startswith("PWR") and command != "PWRQSTN" else "receiver_offline"
+                raise WebError(key, WEB_MESSAGES) from exc
             STATE.patch(replies)
             expects_reply = command.startswith("MVL") or command.endswith("QSTN")
             if not replies or (expects_reply and not any(
                     reply.startswith(command[:3]) for reply in replies)):
-                raise RuntimeError(f"Brak odpowiedzi amplitunera na {command}.")
+                raise WebError("no_reply", WEB_MESSAGES, command=command)
             fields = optimistic_fields(command)
             if fields:
                 STATE.patch_fields(fields)
@@ -797,7 +987,7 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/host":
             host = str(payload.get("host", "")).strip()
             if not host:
-                raise RuntimeError("podaj adres IP")
+                raise WebError("host_required", WEB_MESSAGES)
             STATE.set_host(host)
             return {"ok": True, "host": host}
         if path == "/api/discover":
@@ -809,7 +999,7 @@ class Handler(BaseHTTPRequestHandler):
             try:
                 renderer = STATE._renderer()
             except Exception as exc:  # noqa: BLE001
-                raise RuntimeError(f"amplituner nieosiągalny ({exc})") from exc
+                raise WebError("receiver_unreachable", detail=exc) from exc
             if url:
                 renderer.set_uri(url, url.rsplit("/", 1)[-1] or "stream", "audio/mpeg")
                 renderer.play(1)
@@ -818,7 +1008,7 @@ class Handler(BaseHTTPRequestHandler):
                 push_file(STATE.host, STATE.media_root, name, HTTP_MEDIA_PORT)
                 target = name
             else:
-                raise RuntimeError("brak pliku")
+                raise WebError("no_cast_target", WEB_MESSAGES)
             try:
                 transport, _ = renderer.transport_info()
                 position = renderer.position()
@@ -831,7 +1021,7 @@ class Handler(BaseHTTPRequestHandler):
             try:
                 STATE._renderer().stop()
             except Exception as exc:  # noqa: BLE001
-                raise RuntimeError(f"amplituner nieosiągalny ({exc})") from exc
+                raise WebError("receiver_unreachable", detail=exc) from exc
             STATE.update_cast({"transport": "STOPPED", "rel": "00:00:00", "duration": "", "uri": ""})
             return {"ok": True}
         if path == "/api/cast/refresh":
@@ -845,7 +1035,7 @@ class Handler(BaseHTTPRequestHandler):
             except Exception:  # noqa: BLE001
                 pass
             return state
-        raise RuntimeError("unknown endpoint")
+        raise WebError("unknown_endpoint")
 
     def log_message(self, fmt, *args):
         pass
@@ -853,11 +1043,11 @@ class Handler(BaseHTTPRequestHandler):
 
 # ------------------------------------------------------------------ HTML ----
 HTML = r"""<!doctype html>
-<html lang="pl">
+<html lang="{{lang}}">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Onkyo TX-NR616 - panel sterowania</title>
+<title>Onkyo TX-NR616 - {{control_panel}}</title>
 <style>
 :root{--bg:#0d1117;--card:#161b22;--card2:#1c2430;--line:#2a3441;--tx:#e6edf3;--mut:#8b98a8;--acc:#3fb6f0;--ok:#3fb950;--warn:#d29922;--bad:#f85149}
 *{box-sizing:border-box}
@@ -869,9 +1059,9 @@ h1{font-size:16px;margin:0;font-weight:650;letter-spacing:.2px}
 .chip b{color:var(--tx);font-weight:600}
 .dot{display:inline-block;width:9px;height:9px;border-radius:50%;background:var(--ok);margin-right:6px;box-shadow:0 0 6px #3fb950aa}
 .dot.off{background:var(--bad);box-shadow:0 0 6px #f85149aa}
-#tabs{display:flex;gap:8px;padding:12px 16px 0;max-width:1600px;margin:0 auto}
-#tabs button{font-size:14px;padding:9px 18px}
-#tabs button.on{background:#123a4d;border-color:var(--acc);color:#c9ecff}
+#tabs{display:flex;flex-wrap:wrap;gap:8px;padding:12px 16px 0;max-width:1600px;margin:0 auto}
+#tabs > button{font-size:14px;padding:9px 18px}
+#tabs > button.on{background:#123a4d;border-color:var(--acc);color:#c9ecff}
 main{padding:14px 16px 24px;display:grid;grid-template-columns:repeat(auto-fill,minmax(320px,1fr));gap:14px;max-width:1600px;margin:0 auto}
 .card{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:14px;display:flex;flex-direction:column;gap:11px}
 .card h2{font-size:12px;text-transform:uppercase;letter-spacing:.09em;color:var(--mut);margin:0;font-weight:650}
@@ -901,6 +1091,8 @@ pre{background:#0a0e13;border:1px solid #222c38;border-radius:8px;padding:10px;f
 .tabpage[hidden]{display:none}
 .hint{background:#101821;border:1px dashed #2e3c4d;border-radius:8px;padding:9px 11px;font-size:12px;color:#a9bdd3;line-height:1.5}
 .hint b{color:#d8e7f7}
+.language-control{margin-left:auto}
+{{language_style}}
 </style>
 </head>
 <body>
@@ -908,157 +1100,154 @@ pre{background:#0a0e13;border:1px solid #222c38;border-radius:8px;padding:10px;f
   <h1>Onkyo TX-NR616</h1>
   <div class="chips">
     <span class="chip"><span class="dot off" id="onDot"></span><b id="onTxt">-</b></span>
-    <span class="chip">zasilanie <b id="pwrTxt">-</b></span>
-    <span class="chip">host <b id="hostChip">-</b></span>
-    <span class="chip">wejście <b id="inTxt">-</b></span>
-    <span class="chip">tryb <b id="modeTxt">-</b></span>
-    <span class="chip">vol <b id="volTxt">-</b></span>
-    <span class="chip">cast <b id="castTxt">-</b></span>
+    <span class="chip">{{power}} <b id="pwrTxt">-</b></span>
+    <span class="chip">{{host}} <b id="hostChip">-</b></span>
+    <span class="chip">{{input}} <b id="inTxt">-</b></span>
+    <span class="chip">{{listening_mode}} <b id="modeTxt">-</b></span>
+    <span class="chip">{{volume}} <b id="volTxt">-</b></span>
+    <span class="chip">{{cast_status}} <b id="castTxt">-</b></span>
   </div>
 </header>
 
 <div id="tabs">
-  <button data-tab="main" id="tabBtnMain">Główne</button>
-  <button data-tab="settings" id="tabBtnSettings">Ustawienia</button>
+  <button data-tab="main" id="tabBtnMain">{{main_tab}}</button>
+  <button data-tab="settings" id="tabBtnSettings">{{settings}}</button>
+  <div class="language-control">{{language_control}}</div>
 </div>
 
 <main>
-  <!-- ====================== GŁÓWNE ====================== -->
+  <!-- Main -->
   <div class="tabpage" id="tab-main">
     <section class="card">
-      <h2>Strefa główna</h2>
+      <h2>{{main_zone}}</h2>
       <div class="row">
-        <button id="btnOn">ON</button>
-        <button id="btnStandby">STANDBY</button>
-        <button id="btnAllOff" class="ghost">All OFF</button>
-        <button id="btnMute">Mute</button>
+        <button id="btnOn">{{power_on}}</button>
+        <button id="btnStandby">{{standby}}</button>
+        <button id="btnAllOff" class="ghost">{{all_off}}</button>
+        <button id="btnMute">{{mute}}</button>
       </div>
-      <div class="row"><label>Głośność</label><span class="big" id="volBig">-</span>
+      <div class="row"><label>{{volume}}</label><span class="big" id="volBig">-</span>
         <button id="volDown" class="ghost">−</button><button id="volUp" class="ghost">+</button></div>
       <input type="range" id="volRange" min="0" max="100" step="1">
       <div class="mut" id="displayInfo">-</div>
     </section>
 
     <section class="card">
-      <h2>Źródło</h2>
+      <h2>{{input}}</h2>
       <div id="sources"></div>
-      <div class="mut">Pokazuję tylko źródła, które ten model ma na panelu przednim.</div>
+      <div class="mut">{{source_hint}}</div>
     </section>
 
     <section class="card">
-      <h2>Teraz gra</h2>
+      <h2>{{now_playing}}</h2>
       <div class="mut" id="audioInfo">-</div>
-      <div class="row"><label>Tryb</label><select id="selMode"></select></div>
-      <div class="row"><button id="btnCinema">Cinema Filter</button></div>
+      <div class="row"><label>{{listening_mode}}</label><select id="selMode"></select></div>
+      <div class="row"><button id="btnCinema">{{cinema_filter}}</button></div>
       <div class="row"><span class="mut" id="castInfo">-</span></div>
     </section>
 
     <section class="card">
-      <h2>Cast (DLNA)</h2>
+      <h2>{{dlna_cast}}</h2>
       <div id="files"></div>
-      <div class="row"><input type="text" id="castUrl" placeholder="URL strumienia (http...)" style="flex:1">
-        <button id="btnCastUrl">Cast URL</button></div>
-      <div class="row"><button id="btnCastStop">Stop</button></div>
+      <div class="row"><input type="text" id="castUrl" placeholder="{{stream_url}}" style="flex:1">
+        <button id="btnCastUrl">{{cast_url_button}}</button></div>
+      <div class="row"><button id="btnCastStop">{{stop}}</button></div>
     </section>
   </div>
 
-  <!-- ====================== USTAWIENIA ====================== -->
+  <!-- Settings -->
   <div class="tabpage" id="tab-settings" hidden>
     <section class="card">
-      <h2>Połączenie</h2>
-      <div class="row"><span class="dot off" id="connDot"></span><span class="big" id="connStatus">łączenie...</span></div>
+      <h2>{{connection}}</h2>
+      <div class="row"><span class="dot off" id="connDot"></span><span class="big" id="connStatus">{{connecting}}</span></div>
       <div class="mut" id="lastSeen">-</div>
       <div class="row">
-        <input type="text" id="hostInput" placeholder="adres IP, np. 192.168.1.34" style="flex:1">
-        <button id="btnConnect">Połącz</button>
+        <input type="text" id="hostInput" placeholder="{{host_placeholder}}" style="flex:1">
+        <button id="btnConnect">{{connect}}</button>
       </div>
       <div class="row">
-        <button id="btnDiscover">Szukaj amplitunera w sieci</button>
+        <button id="btnDiscover">{{discover}}</button>
         <span class="mut" id="discoverInfo"></span>
       </div>
       <div id="devices"></div>
-      <div class="mut" id="connHint">Sprawdzam...</div>
+      <div class="mut" id="connHint">{{checking}}</div>
     </section>
 
     <section class="card">
-      <h2>Włączanie ze standby</h2>
+      <h2>{{network_standby}}</h2>
       <div class="hint">
-        Ten model po wejściu w standby <b>wyłącza moduł sieciowy</b>, więc bez tej opcji nie da się
-        go obudzić z sieci. Włącz ją raz na amplitunerze (menu na TV):<br>
+        {{standby_setup}}<br>
         <b>SETUP → Network → Network Standby → On</b><br>
-        Wtedy panel pokaże <b>STANDBY</b> + <b>ONLINE</b> i przycisk ON zadziała.
-        Bez tego pokaże <b>OFFLINE</b> (i trzeba włączyć pilotem).
+        {{standby_hint}}
       </div>
     </section>
 
     <section class="card">
-      <h2>Poziomy głośników</h2>
-      <div class="row"><label>Subwoofer</label><input type="range" id="sub" min="-15" max="12" step="1"><span class="val" id="subTxt">-</span></div>
-      <div class="row"><label>Center</label><input type="range" id="center" min="-15" max="12" step="1"><span class="val" id="centerTxt">-</span></div>
+      <h2>{{speaker_levels}}</h2>
+      <div class="row"><label>{{subwoofer}}</label><input type="range" id="sub" min="-15" max="12" step="1"><span class="val" id="subTxt">-</span></div>
+      <div class="row"><label>{{center}}</label><input type="range" id="center" min="-15" max="12" step="1"><span class="val" id="centerTxt">-</span></div>
       <div class="hint">
-        <b>Front L/R i surround L/R nie są dostępne przez sieć</b> w tym modelu
-        (komendy TCL/FWL/SLL nie odpowiadają — sprawdzone). Ustaw je na amplitunerze:
-        <b>SETUP → Speaker Setup → Level Calibration</b> i przełączaj kanał pilotem, albo
-        ustaw ręcznie w menu. Subwoofer i center możesz regulować tutaj.
+        {{speaker_setup}}
+        <b>SETUP → Speaker Setup → Level Calibration</b> {{speaker_hint}}
       </div>
     </section>
 
     <section class="card">
-      <h2>Tony</h2>
-      <div class="row"><label>Bas</label><input type="range" id="bass" min="-10" max="10" step="1"><span class="val" id="bassTxt">-</span></div>
-      <div class="row"><label>Treble</label><input type="range" id="treble" min="-10" max="10" step="1"><span class="val" id="trebleTxt">-</span></div>
-      <div class="mut">Bas/treble −10…+10 dB (działa na front).</div>
+      <h2>{{tone}}</h2>
+      <div class="row"><label>{{bass}}</label><input type="range" id="bass" min="-10" max="10" step="1"><span class="val" id="bassTxt">-</span></div>
+      <div class="row"><label>{{treble}}</label><input type="range" id="treble" min="-10" max="10" step="1"><span class="val" id="trebleTxt">-</span></div>
+      <div class="mut">{{tone_hint}}</div>
     </section>
 
     <section class="card">
-      <h2>Timer, wyświetlacz, wyjście HDMI</h2>
-      <div class="row"><label>Sleep</label><select id="selSleep"></select></div>
-      <div class="row"><label>Display</label><select id="selDisplay"></select></div>
-      <div class="row"><label>HDMI out</label><select id="selHdmi"></select></div>
-      <div class="row"><button id="btnDimmer">Dimmer</button></div>
+      <h2>{{display_settings}}</h2>
+      <div class="row"><label>{{sleep_timer}}</label><select id="selSleep"></select></div>
+      <div class="row"><label>{{display}}</label><select id="selDisplay"></select></div>
+      <div class="row"><label>{{hdmi_out}}</label><select id="selHdmi"></select></div>
+      <div class="row"><button id="btnDimmer">{{dimmer}}</button></div>
     </section>
 
     <section class="card">
-      <h2>Wejścia (pełna lista techniczna)</h2>
-      <div class="row"><label>Wejście</label><select id="selInput"></select></div>
-      <div class="mut">Do codziennego używania wystarczy kafel „Źródło” na stronie głównej.</div>
+      <h2>{{all_inputs}}</h2>
+      <div class="row"><label>{{input}}</label><select id="selInput"></select></div>
+      <div class="mut">{{input_hint}}</div>
     </section>
 
     <section class="card">
-      <h2>Strefa 2</h2>
-      <div class="row"><button id="z2On">ON</button><button id="z2Off">OFF</button><button id="z2Mute">Mute</button></div>
-      <div class="row"><label>Wejście</label><select id="z2Input"></select></div>
-      <div class="row"><label>Głośność</label><span class="val" id="z2Vol">-</span>
+      <h2>{{zone_2}}</h2>
+      <div class="row"><button id="z2On">{{power_on}}</button><button id="z2Off">{{power_off}}</button><button id="z2Mute">{{mute}}</button></div>
+      <div class="row"><label>{{input}}</label><select id="z2Input"></select></div>
+      <div class="row"><label>{{volume}}</label><span class="val" id="z2Vol">-</span>
         <button id="z2VolDown" class="ghost">−</button><button id="z2VolUp" class="ghost">+</button></div>
     </section>
 
     <section class="card">
-      <h2>Strefa 3</h2>
-      <div class="row"><button id="z3On">ON</button><button id="z3Off">OFF</button><button id="z3Mute">Mute</button></div>
-      <div class="row"><label>Wejście</label><select id="z3Input"></select></div>
-      <div class="row"><label>Głośność</label><span class="val" id="z3Vol">-</span>
+      <h2>{{zone_3}}</h2>
+      <div class="row"><button id="z3On">{{power_on}}</button><button id="z3Off">{{power_off}}</button><button id="z3Mute">{{mute}}</button></div>
+      <div class="row"><label>{{input}}</label><select id="z3Input"></select></div>
+      <div class="row"><label>{{volume}}</label><span class="val" id="z3Vol">-</span>
         <button id="z3VolDown" class="ghost">−</button><button id="z3VolUp" class="ghost">+</button></div>
     </section>
 
     <section class="card">
-      <h2>Tuner</h2>
-      <div class="row"><label>Częstotliwość</label><span class="big" id="tunFreq">-</span></div>
+      <h2>{{tuner}}</h2>
+      <div class="row"><label>{{frequency}}</label><span class="big" id="tunFreq">-</span></div>
       <div class="row"><button id="tunUp">▲</button><button id="tunDown">▼</button><button id="tunBand">FM/AM</button></div>
-      <div class="row"><label>Preset</label><button id="presetDown" class="ghost">−</button><span class="val" id="presetTxt">-</span><button id="presetUp" class="ghost">+</button></div>
-      <div class="row"><input type="text" id="directFreq" placeholder="np. 08750 (FM) / 00522 (AM)" style="flex:1">
-        <button id="btnDirect">Nastrój</button></div>
+      <div class="row"><label>{{preset}}</label><button id="presetDown" class="ghost">−</button><span class="val" id="presetTxt">-</span><button id="presetUp" class="ghost">+</button></div>
+      <div class="row"><input type="text" id="directFreq" placeholder="{{frequency_placeholder}}" style="flex:1">
+        <button id="btnDirect">{{tune}}</button></div>
     </section>
 
     <section class="card">
-      <h2>Informacje</h2>
+      <h2>{{information}}</h2>
       <div class="mut" id="netInfo">-</div>
     </section>
 
     <section class="card">
-      <h2>Konsola eISCP</h2>
-      <div class="row"><input type="text" id="rawCmd" placeholder="np. PWRQSTN, MVL32, TCL000..." style="flex:1">
-        <button id="btnRaw">Wyślij</button></div>
-      <pre id="rawOut">gotowe</pre>
+      <h2>{{console}}</h2>
+      <div class="row"><input type="text" id="rawCmd" placeholder="{{command_placeholder}}" style="flex:1">
+        <button id="btnRaw">{{send}}</button></div>
+      <pre id="rawOut">{{ready}}</pre>
     </section>
   </div>
 </main>
@@ -1066,6 +1255,10 @@ pre{background:#0a0e13;border:1px solid #222c38;border-radius:8px;padding:10px;f
 <div id="toast"></div>
 
 <script>
+{{language_script}}
+const locale = document.documentElement.lang;
+const relativeTime = new Intl.RelativeTimeFormat(locale, { style: "short" });
+const fmFrequency = new Intl.NumberFormat(locale, { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 const $ = (id) => document.getElementById(id);
 const HEX = (n) => Math.max(0, Math.min(255, n)).toString(16).toUpperCase().padStart(2, "0");
 
@@ -1092,10 +1285,10 @@ async function api(path, payload) {
     body: JSON.stringify(payload)
   };
   let res;
-  try { res = await fetch(path, opts); }
-  catch (e) { toast("Brak połączenia z panelem", true); return { ok: false }; }
+  try { res = await fetch(path + "?lang=" + locale, opts); }
+  catch (e) { toast({{js:panel_unreachable}}, true); return { ok: false }; }
   let data = null;
-  try { data = await res.json(); } catch (e) { data = { ok: false, error: "zła odpowiedź serwera" }; }
+  try { data = await res.json(); } catch (e) { data = { ok: false, error: {{js:bad_response}} }; }
   if (data && data.ok === false && data.error) toast(data.error, true);
   return data || { ok: false };
 }
@@ -1106,18 +1299,18 @@ async function cmd(c) {
   return r;
 }
 
-/* --------------------------- zakładki --------------------------- */
+/* Tabs */
 function showTab(name) {
   document.querySelectorAll(".tabpage").forEach((page) => {
     page.hidden = page.id !== "tab-" + name;
   });
-  document.querySelectorAll("#tabs button").forEach((btn) => {
+  document.querySelectorAll("#tabs > button").forEach((btn) => {
     btn.classList.toggle("on", btn.dataset.tab === name);
   });
   localStorage.setItem("onkyo-tab", name);
   try { history.replaceState(null, "", "#" + name); } catch (e) {}
 }
-document.querySelectorAll("#tabs button").forEach((btn) => {
+document.querySelectorAll("#tabs > button").forEach((btn) => {
   btn.onclick = () => showTab(btn.dataset.tab);
 });
 const desiredTab = (location.hash || "").replace("#", "") || localStorage.getItem("onkyo-tab");
@@ -1127,7 +1320,7 @@ window.addEventListener("hashchange", () => {
   if (tab === "main" || tab === "settings") showTab(tab);
 });
 
-/* --------------------------- źródła --------------------------- */
+/* Sources */
 let sourceButtons = [];
 function buildSources() {
   const box = $("sources");
@@ -1157,25 +1350,25 @@ function fillSelect(el, items, current) {
 }
 
 function ago(ts) {
-  if (!ts) return "brak danych";
+  if (!ts) return {{js:no_data}};
   const sec = Math.max(0, Math.round(Date.now() / 1000 - ts));
-  if (sec < 3) return "przed chwilą";
-  if (sec < 60) return sec + " s temu";
-  return Math.round(sec / 60) + " min temu";
+  if (sec < 3) return {{js:just_now}};
+  if (sec < 60) return relativeTime.format(-sec, "second");
+  return relativeTime.format(-Math.round(sec / 60), "minute");
 }
 
 function render(s) {
   state = s;
   const online = !!s.online;
   $("onDot").className = "dot" + (online ? "" : " off");
-  $("onTxt").textContent = online ? "ONLINE" : "OFFLINE";
+  $("onTxt").textContent = online ? {{js:online}} : {{js:offline}};
   $("connDot").className = "dot" + (online ? "" : " off");
-  $("connStatus").textContent = online ? "ONLINE" : "BRAK POŁĄCZENIA";
+  $("connStatus").textContent = online ? {{js:online}} : {{js:no_connection}};
   $("connStatus").className = "big " + (online ? "ok" : "bad");
-  $("lastSeen").textContent = "Ostatnia odpowiedź: " + ago(s.last_seen) + "   (host " + (s.host || "-") + ")";
+  $("lastSeen").textContent = {{js:last_response}} + ": " + ago(s.last_seen) + "   (" + {{js:host}} + " " + (s.host || "-") + ")";
   $("pwrTxt").textContent = online
-    ? (s.power === "01" ? "ON" : (s.power === "00" ? "STANDBY" : "?"))
-    : "OFFLINE";
+    ? (s.power === "01" ? {{js:power_on}} : (s.power === "00" ? {{js:standby}} : "?"))
+    : {{js:offline}};
   $("hostChip").textContent = s.host || "-";
   if (!hostTyping) $("hostInput").value = s.host || "";
   $("inTxt").textContent = s.input ? (inputs[s.input] || s.input) : "-";
@@ -1197,8 +1390,8 @@ function render(s) {
   fillSelect($("selHdmi"), hdmiItems, s.hdmi_out);
   fillSelect($("selSleep"), sleepItems, sleepKey(s.sleep));
   fillSelect($("selDisplay"), displayItems, s.display_mode);
-  $("audioInfo").textContent = "Audio: " + (s.audio || "brak sygnału");
-  $("displayInfo").textContent = "Audio: " + (s.audio || "brak sygnału");
+  $("audioInfo").textContent = "Audio: " + (s.audio || {{js:no_signal}});
+  $("displayInfo").textContent = "Audio: " + (s.audio || {{js:no_signal}});
   $("z2Vol").textContent = s.z2 && s.z2.volume && s.z2.volume !== "N/A" ? parseInt(s.z2.volume, 16) : "n/a";
   $("z3Vol").textContent = s.z3 && s.z3.volume && s.z3.volume !== "N/A" ? parseInt(s.z3.volume, 16) : "n/a";
   fillSelect($("z2Input"), inputItems, s.z2 && s.z2.input);
@@ -1206,30 +1399,35 @@ function render(s) {
   $("tunFreq").textContent = fmtFreq(s.tuner);
   $("presetTxt").textContent = s.preset && s.preset !== "00" ? parseInt(s.preset, 16) : "-";
   if (s.cast) {
-    $("castTxt").textContent = s.cast.transport || "-";
-    $("castInfo").textContent = s.cast.rel ? (s.cast.transport + " " + s.cast.rel + " / " + s.cast.duration) : "-";
+    const transport = transportStates[s.cast.transport] || s.cast.transport || "-";
+    $("castTxt").textContent = transport;
+    $("castInfo").textContent = s.cast.rel ? transport + " " + s.cast.rel + " / " + s.cast.duration : "-";
   }
-  $("netInfo").textContent = "Host: " + (s.host || "-") + "   ·   status: " + (online ? "online" : "offline")
+  $("netInfo").textContent = {{js:host}} + ": " + (s.host || "-") + "   ·   " + {{js:status}} + ": " + (online ? {{js:online}} : {{js:offline}})
     + "   ·   eISCP 60128, UPnP 8888";
   if (!online) {
     $("connHint").className = "mut warn";
     $("connHint").textContent =
-      "Amplituner nie odpowiada. Sprawdź zasilanie lub włącz Network Standby (SETUP > Network > Network Standby > On). " +
-      "Jeśli zmienił IP — kliknij „Szukaj amplitunera w sieci”.";
+      {{js:connection_hint}};
   } else {
     $("connHint").className = "mut ok";
-    $("connHint").textContent = "Połączenie aktywne.";
+    $("connHint").textContent = {{js:connection_active}};
   }
   const filesEl = $("files");
   const files = s.files || [];
   if (filesEl.dataset.sig !== String(files.length) + files.join("|")) {
     filesEl.dataset.sig = String(files.length) + files.join("|");
     filesEl.innerHTML = "";
-    if (!files.length) filesEl.innerHTML = '<div class="mut">brak plików w folderze</div>';
+    if (!files.length) {
+      const empty = document.createElement("div");
+      empty.className = "mut";
+      empty.textContent = {{js:no_files}};
+      filesEl.appendChild(empty);
+    }
     files.forEach((f) => {
       const d = document.createElement("div"); d.className = "f";
       const sp = document.createElement("span"); sp.textContent = f;
-      const b = document.createElement("button"); b.textContent = "Cast"; b.onclick = () => cast(f);
+      const b = document.createElement("button"); b.textContent = {{js:cast}}; b.onclick = () => cast(f);
       d.appendChild(sp); d.appendChild(b); filesEl.appendChild(d);
     });
   }
@@ -1248,7 +1446,7 @@ function fmtFreq(f) {
   if (!f || f === "N/A") return "-";
   const n = parseInt(f, 10);
   if (!isFinite(n)) return f;
-  if (n >= 8750) return (n / 100).toFixed(2).replace(".", ",") + " MHz FM";
+  if (n >= 8750) return fmFrequency.format(n / 100) + " MHz FM";
   return n + " kHz AM";
 }
 
@@ -1257,10 +1455,10 @@ async function load() {
 }
 async function cast(f) {
   const r = await api("/api/cast", { file: f });
-  if (r.ok) { toast("Cast: " + f, true); load(); }
+  if (r.ok) { toast({{js:casting_file}} + ": " + f, true); load(); }
 }
 
-/* ---- głośność ---- */
+/* Volume */
 $("volRange").addEventListener("pointerdown", () => { volumeDragging = true; });
 $("volRange").addEventListener("input", (e) => {
   volumeDragging = true;
@@ -1324,7 +1522,7 @@ $("btnCastUrl").onclick = async () => {
   const u = $("castUrl").value.trim();
   if (!u) return;
   const r = await api("/api/cast", { url: u });
-  if (r.ok) { toast("Cast URL uruchomiony", true); load(); }
+  if (r.ok) { toast({{js:stream_started}}, true); load(); }
 };
 $("btnCastStop").onclick = async () => { await api("/api/cast/stop"); load(); };
 $("btnRaw").onclick = async () => {
@@ -1334,37 +1532,39 @@ $("btnRaw").onclick = async () => {
 };
 $("rawCmd").addEventListener("keydown", (e) => { if (e.key === "Enter") $("btnRaw").click(); });
 
-/* ---- połączenie / wyszukiwanie ---- */
+/* Connection and discovery */
 $("hostInput").addEventListener("input", () => { hostTyping = true; });
 $("hostInput").addEventListener("blur", () => { hostTyping = false; });
 $("btnConnect").onclick = async () => {
   const host = $("hostInput").value.trim();
   if (!host) return;
   const r = await api("/api/host", { host: host });
-  if (r.ok) { hostTyping = false; toast("Ustawiono host: " + r.host, true); load(); }
+  if (r.ok) { hostTyping = false; toast({{js:host_set}} + ": " + r.host, true); load(); }
 };
 $("btnDiscover").onclick = async () => {
-  $("discoverInfo").textContent = "szukam…";
+  $("discoverInfo").textContent = {{js:searching}};
   const box = $("devices"); box.innerHTML = "";
   const r = await api("/api/discover");
   $("discoverInfo").textContent = "";
   if (!r.ok) return;
   const devices = r.devices || [];
-  if (!devices.length) { toast("Nie znaleziono amplitunera w sieci", true); return; }
+  if (!devices.length) { toast({{js:none_found}}, true); return; }
   devices.forEach((d) => {
     const row = document.createElement("div"); row.className = "d";
     const left = document.createElement("span");
-    left.innerHTML = "<b>" + (d.friendly || d.model || "urządzenie") + "</b><br>" + (d.ip || "");
+    const name = document.createElement("b");
+    name.textContent = d.friendly || d.model || {{js:device}};
+    left.append(name, document.createElement("br"), d.ip || "");
     const b = document.createElement("button");
-    b.textContent = d.ip === r.current ? "aktualny" : "Użyj";
+    b.textContent = d.ip === r.current ? {{js:current}} : {{js:use}};
     b.disabled = d.ip === r.current;
     b.onclick = async () => {
       const h = await api("/api/host", { host: d.ip });
-      if (h.ok) { toast("Przełączono na " + d.ip, true); load(); }
+      if (h.ok) { toast({{js:host_changed}} + ": " + d.ip, true); load(); }
     };
     row.appendChild(left); row.appendChild(b); box.appendChild(row);
   });
-  toast("Znaleziono: " + devices.length, true);
+  toast({{js:receivers_found}} + ": " + devices.length, true);
 };
 
 const inputs = "__INPUTS__";
@@ -1373,7 +1573,8 @@ const inputItems = Object.entries(inputs);
 const modeItems = Object.entries(modes);
 const hdmiItems = __HDMI__;
 const sleepItems = __SLEEP__;
-const displayItems = [["00","1 linia"],["01","2 linie"],["02","Format cyfrowy"],["03","Format wideo"]];
+const displayItems = __DISPLAY__;
+const transportStates = __TRANSPORT__;
 
 buildSources();
 load(); setInterval(load, 1000);
@@ -1383,18 +1584,22 @@ load(); setInterval(load, 1000);
 """
 
 
-def build_html():
-    sleep_items = [[code, label] for code, label in SLEEP_CHOICES]
-    html = HTML
-    html = html.replace('"__INPUTS__"', json.dumps(INPUTS, ensure_ascii=False))
-    html = html.replace('"__MODES__"', json.dumps(MODES, ensure_ascii=False))
-    html = html.replace("__HDMI__", json.dumps([[k, v] for k, v in HDMI_OUT.items()], ensure_ascii=False))
-    html = html.replace("__SLEEP__", json.dumps(sleep_items, ensure_ascii=False))
+def build_html(language=DEFAULT_LANGUAGE):
+    html = render_page(HTML, language, WEB_MESSAGES)
+    html = html.replace('"__INPUTS__"', js_data(INPUTS))
+    html = html.replace('"__MODES__"', js_data(MODES))
+    for token, options in (("__HDMI__", HDMI_OUT), ("__SLEEP__", SLEEP_CHOICES),
+                           ("__DISPLAY__", DISPLAY_CHOICES)):
+        html = html.replace(token, js_data([(code, translate(labels, language))
+                                           for code, labels in options.items()]))
+    html = html.replace("__TRANSPORT__", js_data({
+        code: translate(labels, language) for code, labels in TRANSPORT_STATES.items()
+    }))
     return html
 
 
 def main():
-    global STATE, MEDIA_ROOT, HTTP_MEDIA_PORT, HTML
+    global STATE, MEDIA_ROOT, HTTP_MEDIA_PORT
     parser = argparse.ArgumentParser(description="Panel WWW do Onkyo TX-NR616")
     parser.add_argument("--host", default=load_config().get("host", DEFAULT_HOST))
     parser.add_argument("--media", default=os.getcwd())
@@ -1410,7 +1615,6 @@ def main():
 
     start_http_server(MEDIA_ROOT, args.bind, args.media_port)
     STATE = StateStore(args.host, MEDIA_ROOT)
-    HTML = build_html()
 
     server = ThreadingHTTPServer((args.bind, args.ui_port), Handler)
     server.daemon_threads = True

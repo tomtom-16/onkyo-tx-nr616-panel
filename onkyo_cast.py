@@ -40,6 +40,18 @@ import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from xml.sax.saxutils import escape
 
+from onkyo_i18n import (
+    DEFAULT_LANGUAGE,
+    TRANSPORT_STATES,
+    WebError,
+    error_message,
+    js_data,
+    language_cookie,
+    language_for,
+    render_page,
+    translate,
+)
+
 DEFAULT_HOST = "192.168.1.34"
 DEFAULT_HTTP_PORT = 8765
 UPNP_PORT = 8888
@@ -211,10 +223,10 @@ def soap(host, control_url, service, action, args_xml="", timeout=3.0):
         detail = error.read().decode("utf-8", "replace")
         code = re.search(r"<errorCode>(.*?)</errorCode>", detail)
         text = re.search(r"<errorDescription>(.*?)</errorDescription>", detail)
-        raise RuntimeError(
-            "UPnP error "
-            f"{code.group(1) if code else '?'}: "
-            f"{text.group(1) if text else error.reason}"
+        raise WebError(
+            "upnp_error",
+            code=code.group(1) if code else "?",
+            detail=text.group(1) if text else error.reason,
         ) from None
 
 
@@ -256,7 +268,7 @@ class Renderer:
         urn = SERVICES[service]
         url = self.controls.get(service)
         if not url:
-            raise RuntimeError(f"service {service} not found on renderer")
+            raise WebError("missing_service", service=service)
         return soap(self.host, url, urn, action, args_xml, timeout=timeout)
 
     # --- convenience wrappers -------------------------------------------
@@ -599,11 +611,30 @@ def cmd_power(args):
 
 # ------------------------------------------------------------- web UI ----
 
+UI_MESSAGES = {
+    "title": ("DLNA casting", "Przesyłanie DLNA", "Diffusion DLNA"),
+    "play": ("Play", "Odtwórz", "Lire"),
+    "transport": ("Playback", "Odtwarzanie", "Lecture"),
+    "unknown": ("Unknown", "Nieznany", "Inconnu"),
+    "controls_hint": (
+        "This receiver supports Play and Stop over DLNA.",
+        "Ten amplituner obsługuje odtwarzanie i zatrzymywanie przez DLNA.",
+        "Cet ampli-tuner prend en charge la lecture et l’arrêt via DLNA.",
+    ),
+    "folder_files": ("Audio files", "Pliki audio", "Fichiers audio"),
+    "file_server": (
+        "This computer serves files on port",
+        "Ten komputer udostępnia pliki na porcie",
+        "Cet ordinateur héberge les fichiers sur le port",
+    ),
+}
+
 UI_HTML = """<!doctype html>
-<html lang="pl">
+<html lang="{{lang}}">
 <head>
 <meta charset="utf-8">
-<title>Onkyo TX-NR616 - cast</title>
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Onkyo TX-NR616 — {{title}}</title>
 <style>
   body { font-family: system-ui, sans-serif; background: #121418; color: #e2e8f0; max-width: 720px; margin: 24px auto; padding: 0 16px; }
   .card { background: #1e2229; border-radius: 10px; padding: 16px; margin-bottom: 16px; }
@@ -611,43 +642,79 @@ UI_HTML = """<!doctype html>
   button.sec { background: #334155; }
   ul { list-style: none; padding: 0; }
   li { padding: 6px 0; border-bottom: 1px solid #2d333f; display: flex; justify-content: space-between; align-items: center; }
+  .language-control { margin-bottom: 16px; }
+{{language_style}}
 </style>
 </head>
 <body>
-  <h1>Onkyo TX-NR616 — cast</h1>
+  <h1>Onkyo TX-NR616 — {{title}}</h1>
+  <div class="language-control">{{language_control}}</div>
   <div class="card">
-    <div id="info">łączenie...</div>
+    <div id="info">{{connecting}}</div>
+    <div id="error" role="status"></div>
     <p>
-      <button onclick="api('/api/resume')">Play</button>
-      <button class="sec" onclick="api('/api/stop')">Stop</button>
-      Głośność: <input type="range" id="vol" min="0" max="100" onchange="api('/api/volume?level='+this.value)">
+      <button onclick="api('/api/resume')">{{play}}</button>
+      <button class="sec" onclick="api('/api/stop')">{{stop}}</button>
+      <label for="vol">{{volume}}</label>
+      <input type="range" id="vol" min="0" max="100" onchange="api('/api/volume?level='+this.value)">
     </p>
-    <small>Ten DMR nie obsługuje pauzy ani przewijania - jest Play i Stop.</small>
+    <small>{{controls_hint}}</small>
   </div>
   <div class="card">
-    <h2>Pliki w folderze</h2>
+    <h2>{{folder_files}}</h2>
     <ul id="files"></ul>
-    <small>Pliki serwuje ten komputer (port %%MEDIA_PORT%%). CLI: python onkyo_cast.py play plik.flac</small>
+    <small>{{file_server}} %%MEDIA_PORT%%. <code>python onkyo_cast.py play track.flac</code></small>
   </div>
 <script>
-async function api(url) {
-  const r = await fetch(url);
-  const d = await r.json();
-  render(d);
+{{language_script}}
+const locale = document.documentElement.lang;
+const transportStates = __TRANSPORT__;
+const error = document.getElementById('error');
+const info = document.getElementById('info');
+
+async function api(path) {
+  const url = new URL(path, location.href);
+  url.searchParams.set('lang', locale);
+  const polling = url.pathname === '/api/status';
+  let response;
+  let data;
+  try { response = await fetch(url); }
+  catch (e) { showError({{js:panel_unreachable}}, polling); return; }
+  try { data = await response.json(); }
+  catch (e) { showError({{js:bad_response}}, polling); return; }
+  if (!response.ok || !data || data.ok === false) {
+    showError(data?.error || {{js:bad_response}}, polling);
+    return;
+  }
+  if (!polling || error.dataset.polling === 'true') error.textContent = '';
+  render(data);
+}
+function showError(message, polling) {
+  if (polling) info.textContent = {{js:offline}};
+  if (polling && error.textContent && error.dataset.polling === 'false') return;
+  error.textContent = message;
+  error.dataset.polling = polling;
 }
 function render(d) {
-  if (!d || d.ok === false) return;
-  document.getElementById('info').textContent =
-    `Host: ${d.host} | PWR: ${d.power} | Vol: ${d.volume ?? '?'} | Transport: ${d.transport ?? '?'} (${d.rel ?? ''}/${d.duration ?? ''})`;
+  const power = d.power === '01' ? {{js:power_on}} : d.power === '00' ? {{js:standby}} : {{js:unknown}};
+  const transport = transportStates[d.transport] || d.transport || {{js:unknown}};
+  const position = d.rel ? ` (${d.rel} / ${d.duration ?? ''})` : '';
+  info.textContent =
+    `${{{js:host}}}: ${d.host} | ${{{js:power}}}: ${power} | ${{{js:volume}}}: ${d.volume ?? '?'} | ${{{js:transport}}}: ${transport}${position}`;
   if (d.volume != null) document.getElementById('vol').value = d.volume;
   const ul = document.getElementById('files');
   ul.innerHTML = '';
+  if (!d.files?.length) {
+    const empty = document.createElement('li');
+    empty.textContent = {{js:no_files}};
+    ul.appendChild(empty);
+  }
   (d.files || []).forEach(f => {
     const li = document.createElement('li');
     const span = document.createElement('span');
     span.textContent = f;
     const btn = document.createElement('button');
-    btn.textContent = 'Cast';
+    btn.textContent = {{js:cast}};
     btn.onclick = () => api('/api/play?file=' + encodeURIComponent(f));
     li.append(span, btn);
     ul.appendChild(li);
@@ -658,6 +725,14 @@ api('/api/status');
 </script>
 </body>
 </html>"""
+
+
+def build_ui_html(http_port=DEFAULT_HTTP_PORT, language=DEFAULT_LANGUAGE):
+    template = UI_HTML.replace("%%MEDIA_PORT%%", str(http_port))
+    template = template.replace("__TRANSPORT__", js_data({
+        code: translate(labels, language) for code, labels in TRANSPORT_STATES.items()
+    }))
+    return render_page(template, language, UI_MESSAGES)
 
 
 def build_status(host, media_root):
@@ -704,9 +779,9 @@ def push_file(host, media_root, name, http_port):
     full = os.path.realpath(os.path.join(root, name))
     try:
         if os.path.commonpath([root, full]) != root or not os.path.isfile(full):
-            raise RuntimeError(f"file not found: {name}")
+            raise WebError("file_not_found", name=name)
     except ValueError as exc:
-        raise RuntimeError(f"invalid file path: {name}") from exc
+        raise WebError("invalid_file_path", name=name) from exc
     start_http_server(root, "0.0.0.0", http_port)
     ip = local_ip_towards(host)
     rel_posix = os.path.relpath(full, root).replace("\\", "/")
@@ -723,23 +798,28 @@ class UIHandler(BaseHTTPRequestHandler):
     media_root = os.getcwd()
     http_port = DEFAULT_HTTP_PORT
 
-    def _send(self, body, content_type):
+    def _send(self, body, content_type, code=200, page_language=None):
         data = body.encode("utf-8")
-        self.send_response(200)
+        self.send_response(code)
         self.send_header("Content-Type", content_type)
         self.send_header("Content-Length", str(len(data)))
+        self.send_header("Cache-Control", "no-store")
+        if page_language:
+            self.send_header("Set-Cookie", language_cookie(page_language))
         self.end_headers()
         self.wfile.write(data)
 
-    def _json(self, payload):
-        self._send(json.dumps(payload, ensure_ascii=False), "application/json; charset=utf-8")
+    def _json(self, payload, code=200):
+        self._send(json.dumps(payload, ensure_ascii=False), "application/json; charset=utf-8", code)
 
     def do_GET(self):
         parsed = urllib.parse.urlparse(self.path)
         query = urllib.parse.parse_qs(parsed.query)
+        language = language_for(query, self.headers.get("Cookie"))
         try:
             if parsed.path in ("/", "/index.html"):
-                self._send(UI_HTML.replace("%%MEDIA_PORT%%", str(self.http_port)), "text/html; charset=utf-8")
+                self._send(build_ui_html(self.http_port, language), "text/html; charset=utf-8",
+                           page_language=language)
             elif parsed.path == "/api/status":
                 self._json(build_status(self.host, self.media_root))
             elif parsed.path == "/api/play":
@@ -756,13 +836,17 @@ class UIHandler(BaseHTTPRequestHandler):
                 Renderer(self.host).stop()
                 self._json(build_status(self.host, self.media_root))
             elif parsed.path == "/api/volume":
-                level = max(0, min(100, int(query.get("level", ["0"])[0])))
+                try:
+                    level = int(query.get("level", ["0"])[0])
+                except ValueError as exc:
+                    raise WebError("invalid_volume") from exc
+                level = max(0, min(100, level))
                 Eiscp(self.host).command(f"MVL{level:02X}")
                 self._json(build_status(self.host, self.media_root))
             else:
-                self.send_error(404)
+                self._json({"ok": False, "error": WebError("unknown_endpoint").localized(language)}, 404)
         except Exception as exc:  # noqa: BLE001
-            self._json({"ok": False, "error": str(exc)})
+            self._json({"ok": False, "error": error_message(exc, language)})
 
     def log_message(self, fmt, *args):
         print(f"[ui] {args[0] if args else ''}")

@@ -2,7 +2,7 @@ FROM python:3.12-slim
 
 WORKDIR /app
 
-COPY onkyo_web.py onkyo_cast.py /app/
+COPY onkyo_web.py onkyo_cast.py onkyo_i18n.py /app/
 
 # config.json is written here (mount /config to keep it across container rebuilds)
 ENV ONKYO_CONFIG=/config/config.json

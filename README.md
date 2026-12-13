@@ -21,6 +21,9 @@ the **eISCP** protocol (TCP 60128) and also makes the receiver a **DLNA cast tar
 is a DMR-1.50 renderer, so the panel pushes local audio files or stream URLs to it,
 Chromecast-style.
 
+Both web interfaces default to English. Use the **EN / PL / FR** selector for English,
+Polish, or French. The browser remembers your choice for this host.
+
 - **Main tab**: power, volume, source tiles, now playing, DLNA cast
 - **Settings tab**: ONLINE/OFFLINE status, LAN discovery (SSDP + port 60128 scan), speaker levels
   (subwoofer/center), tone, sleep, dimmer, display mode, HDMI out, zones 2/3, FM/AM tuner,
@@ -93,7 +96,7 @@ W `docker-compose.yml` ustaw własne IP amplitunera i katalog z muzyką.
 
 ## Unraid
 
-1. skopiuj `onkyo_web.py`, `onkyo_cast.py` do `/mnt/user/appdata/onkyo-panel/`
+1. skopiuj `onkyo_web.py`, `onkyo_cast.py`, `onkyo_i18n.py` do `/mnt/user/appdata/onkyo-panel/`
 2. zbuduj obraz i uruchom kontener (sieć host):
 
 ```bash

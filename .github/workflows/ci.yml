@@ -22,7 +22,7 @@ jobs:
 
       - name: Python syntax
         run: |
-          python -m py_compile onkyo_cast.py onkyo_web.py
+          python -m py_compile onkyo_cast.py onkyo_i18n.py onkyo_web.py
           python -m compileall -q .
 
       - name: Import & API smoke test (no network)
@@ -38,28 +38,33 @@ jobs:
           print("imports ok")
           PY
 
-      - name: HTML template placeholders replaced
-        run: |
-          python - <<'PY'
-          import onkyo_web
-
-          html = onkyo_web.build_html()
-          for token in ("__INPUTS__", "__MODES__", "__HDMI__", "__SLEEP__"):
-              assert token not in html, f"placeholder {token} not replaced"
-          assert "btnDiscover" in html and "tabBtnSettings" in html
-          print("html ok, len =", len(html))
-          PY
-
-      - name: JavaScript syntax (node --check)
+      - name: Localized HTML and JavaScript for both panels
         run: |
           python - <<'PY'
           import pathlib
           import re
 
+          import onkyo_cast
           import onkyo_web
 
-          script = re.search(r"<script>(.*?)</script>", onkyo_web.build_html(), re.S).group(1)
-          pathlib.Path("ui.js").write_text(script, encoding="utf-8")
-          print("extracted", len(script), "chars")
+          assert '<html lang="en">' in onkyo_web.build_html()
+          assert '<html lang="en">' in onkyo_cast.build_ui_html()
+          for language in ("en", "pl", "fr"):
+              web = onkyo_web.build_html(language)
+              cast = onkyo_cast.build_ui_html(http_port=9876, language=language)
+              assert "btnDiscover" in web and "tabBtnSettings" in web
+              assert "9876" in cast
+              for panel, html in (("web", web), ("cast", cast)):
+                  assert f'<html lang="{language}">' in html
+                  segments = re.findall(r'data-language="(\w+)"[^>]+aria-pressed="(true|false)"', html)
+                  assert segments == [
+                      (code, "true" if code == language else "false")
+                      for code in ("en", "pl", "fr")
+                  ]
+                  assert not re.search(r"\{\{\w|__[A-Z]+__|%%MEDIA_PORT%%", html)
+                  script = re.search(r"<script>(.*?)</script>", html, re.S).group(1)
+                  pathlib.Path(f"ui-{panel}-{language}.js").write_text(script, encoding="utf-8")
           PY
-          node --check ui.js
+          for script in ui-*.js; do
+            node --check "$script" || exit 1
+          done

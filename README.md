@@ -94,6 +94,25 @@ docker compose up -d --build
 W `docker-compose.yml` ustaw własne IP amplitunera i katalog z muzyką.
 `config.json` (zapamiętany adres) trzymany jest w `./config`.
 
+### Publikacja lokalnego obrazu w GHCR
+
+Wymagany jest Docker z Buildx. Przed pierwszą publikacją zaloguj się do GHCR
+i podaj jako hasło [klasyczny token GitHub z uprawnieniem `write:packages`](https://docs.github.com/en/packages/working-with-a-github-packages-registry/working-with-the-container-registry#authenticating-with-a-personal-access-token-classic).
+
+```bash
+docker login ghcr.io -u tomtom-16
+./publish-ghcr.sh
+```
+
+Skrypt buduje lokalnie i wysyła `ghcr.io/tomtom-16/onkyo-tx-nr616-panel:latest`.
+Domyślna platforma to `linux/amd64` (Unraid). Argument skryptu zmienia tag,
+`GHCR_OWNER` zmienia konto docelowe, a `DOCKER_PLATFORM` zmienia architekturę.
+
+```bash
+./publish-ghcr.sh v1.2.3
+DOCKER_PLATFORM=linux/arm64 ./publish-ghcr.sh arm64
+```
+
 ## Unraid
 
 1. skopiuj `onkyo_web.py`, `onkyo_cast.py`, `onkyo_i18n.py` do `/mnt/user/appdata/onkyo-panel/`
@@ -159,6 +178,7 @@ onkyo_web.py         # panel WWW (serwer HTTP + UI + API)
 start_panel.bat      # launcher Windows
 Dockerfile           # obraz dla Dockera
 docker-compose.yml   # gotowy compose
+publish-ghcr.sh      # lokalny build i publikacja obrazu w GHCR
 unraid/onkyo-panel.xml  # szablon kontenera dla Unraid
 docs/PROTOCOL.md     # notatki protokołu eISCP/DLNA
 ```

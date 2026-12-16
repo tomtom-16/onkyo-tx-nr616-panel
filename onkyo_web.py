@@ -69,6 +69,12 @@ WEB_MESSAGES = {
     "main_zone": ("Main zone", "Strefa główna", "Zone principale"),
     "all_off": ("All off", "Wyłącz wszystko", "Tout éteindre"),
     "mute": ("Mute", "Wycisz", "Couper le son"),
+    "unmute": ("Unmute", "Włącz dźwięk", "Rétablir le son"),
+    "muted": ("Muted", "Wyciszono", "Muet"),
+    "powered_on": ("On", "Włączony", "Allumé"),
+    "volume_down": ("Lower volume", "Zmniejsz głośność", "Baisser le volume"),
+    "volume_up": ("Raise volume", "Zwiększ głośność", "Monter le volume"),
+    "close": ("Close", "Zamknij", "Fermer"),
     "source_hint": (
         "These sources match the inputs on the front panel of this receiver.",
         "Te źródła odpowiadają wejściom na przednim panelu amplitunera.",
@@ -922,7 +928,7 @@ HTML = r"""<!doctype html>
 <html lang="{{lang}}">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <title>Onkyo - {{control_panel}}</title>
 <style>
 :root{--bg:#0d1117;--card:#161b22;--card2:#1c2430;--line:#2a3441;--tx:#e6edf3;--mut:#8b98a8;--acc:#3fb6f0;--ok:#3fb950;--warn:#d29922;--bad:#f85149}
@@ -969,6 +975,145 @@ pre{background:#0a0e13;border:1px solid #222c38;border-radius:8px;padding:10px;f
 .hint{background:#101821;border:1px dashed #2e3c4d;border-radius:8px;padding:9px 11px;font-size:12px;color:#a9bdd3;line-height:1.5}
 .hint b{color:#d8e7f7}
 .language-control{margin-left:auto}
+#mobilePanel{display:none}
+@media (max-width:600px), (max-width:1000px) and (hover:none) and (pointer:coarse){
+  body>header, html[data-tab="main"] #tabs, #tab-main>.card{display:none}
+  html[data-tab="main"]{overscroll-behavior-y:none}
+  button,a{touch-action:manipulation}
+  main{
+    grid-template-columns:minmax(0,1fr);
+    padding: max(14px,env(safe-area-inset-top)) max(12px,env(safe-area-inset-right))
+      max(18px,env(safe-area-inset-bottom)) max(12px,env(safe-area-inset-left));
+  }
+  html[data-tab="main"] main{padding:0}
+  #tabs{padding-top:max(12px,env(safe-area-inset-top))}
+  #toast{left:12px;right:12px;bottom:max(12px,env(safe-area-inset-bottom));pointer-events:none}
+  #mobilePanel{
+    --metal:#181b1c;--ink:#f0f3f2;--secondary:#a4afac;--edge:#343c3c;
+    --vfd:#a5f4dd;--vfd-dim:#83b3a5;--amber:#ffce8d;
+    --side-padding:clamp(16px,5vw,26px);
+    display:grid;grid-template-columns:minmax(0,440px);
+    grid-template-rows:auto auto minmax(min-content,1fr) auto auto auto;
+    justify-content:center;gap:clamp(6px,1.5dvh,14px);
+    min-height:100vh;min-height:100dvh;
+    padding:max(16px,env(safe-area-inset-top)) max(var(--side-padding),env(safe-area-inset-right))
+      max(10px,env(safe-area-inset-bottom)) max(var(--side-padding),env(safe-area-inset-left));
+    color:var(--ink);color-scheme:dark;
+    background:
+      repeating-linear-gradient(0deg,#fff0 0 2px,#ffffff0d 3px,#fff0 4px) top/100% 100px no-repeat,
+      linear-gradient(165deg,#2c3031 0,var(--metal) 118px,#131617 100%);
+  }
+  #mobilePanel button{font:inherit;color:inherit}
+  #mobilePanel :is(button,input,a):focus-visible{outline:2px solid var(--vfd);outline-offset:3px}
+  #mobilePanel button:disabled{opacity:.55;cursor:default}
+  .mobile-faceplate{display:flex;align-items:center;justify-content:space-between;gap:12px;margin-inline:1px}
+  .mobile-faceplate h1{color:#e0e5e4;font-size:30px;font-weight:850;line-height:1;letter-spacing:-.075em}
+  .mobile-model,.mobile-caption,.mobile-value,#mobileVolume,#mobileMuted{font-family:ui-monospace,SFMono-Regular,Menlo,monospace}
+  .mobile-model{margin-top:5px;color:var(--secondary);font-size:11px;letter-spacing:.13em}
+  .mobile-model:empty{display:none}
+  #mobileStatus{display:flex;align-items:center;gap:8px;font-size:13px;text-align:right}
+  #mobileStatus::before{content:"";flex:none;width:7px;height:7px;border-radius:50%;background:#a4afac}
+  #mobileStatus[data-status="on"]::before{background:var(--vfd);box-shadow:0 0 11px #8df5d488}
+  #mobileStatus[data-status="standby"]::before{background:var(--amber)}
+  .mobile-display{
+    overflow:hidden;border:1px solid #35413f;border-radius:14px;
+    background:radial-gradient(ellipse at 34% 60%,#122a25,#0b1816 70%);
+    box-shadow:inset 0 3px 14px #0009,0 1px 0 #ffffff12;
+  }
+  #mobilePanel .mobile-display-row{
+    display:flex;width:100%;min-height:77px;align-items:center;justify-content:space-between;
+    gap:12px;padding:12px 18px;border:0;border-radius:0;background:transparent;text-align:left;
+  }
+  #mobilePanel .mobile-display-row + .mobile-display-row{border-top:1px solid #a5f4dd21}
+  #mobilePanel .mobile-display-row:focus-visible{outline-offset:-4px}
+  .mobile-display-row>span:first-child{display:grid;gap:3px;min-width:0}
+  .mobile-caption{color:var(--secondary);font-size:11px;letter-spacing:.12em;text-transform:uppercase}
+  .mobile-display .mobile-caption{color:var(--vfd-dim)}
+  .mobile-value{color:var(--vfd);font-size:clamp(17px,5vw,23px);font-weight:500;line-height:1.2;overflow-wrap:anywhere}
+  .mobile-chevron{flex:none;width:8px;height:8px;margin-right:3px;border:solid var(--vfd-dim);border-width:0 1.5px 1.5px 0;transform:rotate(45deg)}
+  .mobile-dial{
+    position:relative;display:grid;place-items:center;place-self:center;
+    width:min(100%,clamp(120px,30dvh,250px));aspect-ratio:1;
+  }
+  .mobile-dial::before{
+    content:"";position:absolute;inset:0;border-radius:50%;
+    background:conic-gradient(from 224deg,var(--vfd) 0deg var(--angle,0deg),#535e5b var(--angle,0deg) 272deg,transparent 272deg);
+    mask-image:repeating-conic-gradient(from 224deg,#000 0 1.25deg,transparent 1.25deg 6.8deg),
+      radial-gradient(farthest-side,transparent calc(100% - 11px),#000 calc(100% - 10px) calc(100% - 1px),transparent 100%);
+    mask-composite:intersect;
+  }
+  .mobile-dial-face{
+    position:relative;display:grid;place-content:center;justify-items:center;width:82%;aspect-ratio:1;
+    border:1px solid #4f5656;border-radius:50%;
+    background:radial-gradient(circle at 50% 45%,#272c2d,#1d2223 66%,#111415 100%);
+    box-shadow:inset 0 1px 1px #ffffff38,inset 0 -3px 8px #0008,0 12px 20px #0007;
+  }
+  #mobileVolume{color:var(--vfd);font-size:clamp(43px,15vw,65px);font-weight:450;line-height:1.03;letter-spacing:-.07em;padding-right:.07em}
+  #mobileMuted{position:absolute;top:73%;color:var(--amber);font-size:10px;font-weight:650;letter-spacing:.12em;text-transform:uppercase}
+  .mobile-adjust{display:grid;grid-template-columns:52px minmax(0,1fr) 52px;align-items:center;gap:14px}
+  #mobilePanel :is(.mobile-step,#mobileMute,#mobilePickerClose){
+    min-height:49px;border:1px solid var(--edge);border-radius:11px;
+    background:linear-gradient(#292e2f,#212526);box-shadow:inset 0 1px 0 #ffffff12,0 2px 3px #0003;
+  }
+  #mobilePanel .mobile-step{font-size:25px;line-height:1}
+  #mobileRange{display:block;width:100%;height:44px;margin:0;appearance:none;background:transparent;accent-color:var(--vfd)}
+  #mobileRange::-webkit-slider-runnable-track{height:4px;border-radius:4px;background:linear-gradient(to right,var(--vfd) 0 var(--level,0%),#424b4a var(--level,0%) 100%)}
+  #mobileRange::-webkit-slider-thumb{width:20px;height:20px;margin-top:-8px;appearance:none;border:1px solid #c0e8df;border-radius:50%;background:#e1efeb}
+  #mobileRange::-moz-range-track{height:4px;border-radius:4px;background:#424b4a}
+  #mobileRange::-moz-range-progress{height:4px;border-radius:4px;background:var(--vfd)}
+  #mobileRange::-moz-range-thumb{width:18px;height:18px;border:1px solid #c0e8df;border-radius:50%;background:#e1efeb}
+  #mobileRange:disabled{opacity:.45}
+  #mobilePanel #mobileMute{display:flex;align-items:center;justify-content:center;gap:9px;width:100%;font-weight:650}
+  #mobilePanel[data-muted] #mobileMute{color:var(--amber);border-color:#936c3c;background:#392d22}
+  #mobilePanel[data-muted] #mobileVolume{color:var(--vfd-dim)}
+  .mobile-settings{display:flex;justify-content:center;align-items:center;width:max-content;min-height:44px;margin-inline:auto;color:var(--secondary);text-underline-offset:3px}
+  #mobilePicker{
+    position:fixed;inset:auto 0 0;width:min(440px,100%);max-width:100%;max-height:85dvh;margin:0 auto;
+    padding:14px 18px max(18px,env(safe-area-inset-bottom));overflow:hidden;
+    border:1px solid #4c5654;border-radius:24px 24px 0 0;color:var(--ink);background:#1d2223;
+    box-shadow:0 -8px 40px #0006;
+  }
+  #mobilePicker[open]{display:flex;flex-direction:column}
+  #mobilePicker::backdrop{background:#060909b8}
+  .mobile-grabber{flex:none;width:34px;height:4px;border-radius:5px;background:#657270;margin:0 auto 8px}
+  .mobile-picker-heading{display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:12px}
+  .mobile-picker-heading h2{margin:0;font-size:21px}
+  #mobilePanel #mobilePickerClose{min-height:44px;width:44px;padding:0;font-size:23px}
+  #mobileOptions{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;overflow:auto;overscroll-behavior:contain;padding:4px}
+  #mobileOptions h3{grid-column:1/-1;margin:8px 0 0;color:var(--secondary);font-size:13px}
+  #mobilePanel .mobile-option{
+    display:flex;align-items:center;justify-content:space-between;gap:6px;min-height:48px;
+    padding:8px 10px;border:1px solid var(--edge);border-radius:9px;background:#242a2b;text-align:left;overflow-wrap:anywhere;
+  }
+  #mobilePanel .mobile-option>span:first-child{min-width:0}
+  #mobilePanel .mobile-option[aria-pressed="true"]{color:var(--vfd);background:#253b35;border-color:#649c8d}
+
+  @media (max-height:620px){
+    #mobilePanel{gap:6px}
+    .mobile-faceplate h1{font-size:25px}
+    #mobilePanel .mobile-display-row{min-height:57px;padding-block:7px}
+    .mobile-dial{width:min(100%,clamp(106px,26dvh,166px))}
+    #mobileVolume{font-size:clamp(35px,8.5dvh,52px)}
+    #mobileMuted{top:77%;font-size:9px}
+  }
+  @media (orientation:landscape) and (max-height:500px){
+    #mobilePanel{
+      grid-template:
+        "face dial" auto
+        "display dial" minmax(min-content,1fr)
+        "display adjust" auto
+        "settings mute" auto
+        / repeat(2,minmax(0,350px));
+      column-gap:clamp(12px,4vw,36px);
+    }
+    .mobile-faceplate{grid-area:face}
+    .mobile-display{grid-area:display;align-self:center}
+    .mobile-dial{grid-area:dial;width:min(100%,clamp(106px,41dvh,166px))}
+    .mobile-adjust{grid-area:adjust}
+    #mobileMute{grid-area:mute}
+    .mobile-settings{grid-area:settings}
+  }
+}
 {{language_style}}
 </style>
 </head>
@@ -995,6 +1140,47 @@ pre{background:#0a0e13;border:1px solid #222c38;border-radius:8px;padding:10px;f
 <main>
   <!-- Main -->
   <div class="tabpage" id="tab-main">
+    <section id="mobilePanel" aria-label="Onkyo">
+      <div class="mobile-faceplate">
+        <div><h1>ONKYO</h1><div class="mobile-model" id="mobileModel"></div></div>
+        <span id="mobileStatus" role="status">{{connecting}}</span>
+      </div>
+      <div class="mobile-display">
+        <button type="button" class="mobile-display-row" id="mobileSource" aria-haspopup="dialog" disabled>
+          <span><span class="mobile-caption">{{input}}</span><strong class="mobile-value" id="mobileSourceValue">–</strong></span>
+          <span class="mobile-chevron" aria-hidden="true"></span>
+        </button>
+        <button type="button" class="mobile-display-row" id="mobileMode" aria-haspopup="dialog" disabled>
+          <span><span class="mobile-caption">{{listening_mode}}</span><strong class="mobile-value" id="mobileModeValue">–</strong></span>
+          <span class="mobile-chevron" aria-hidden="true"></span>
+        </button>
+      </div>
+      <div class="mobile-dial">
+        <div class="mobile-dial-face">
+          <label for="mobileRange" class="mobile-caption">{{volume}}</label>
+          <span id="mobileVolume">–</span>
+          <span id="mobileMuted"></span>
+        </div>
+      </div>
+      <div class="mobile-adjust">
+        <button type="button" class="mobile-step" id="mobileDown" aria-label="{{volume_down}}" disabled>−</button>
+        <input type="range" id="mobileRange" min="0" max="100" step="1" value="0" disabled>
+        <button type="button" class="mobile-step" id="mobileUp" aria-label="{{volume_up}}" disabled>+</button>
+      </div>
+      <button type="button" id="mobileMute" disabled>
+        <svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M11 5 6 9H3v6h3l5 4V5ZM16 9l5 6m0-6-5 6"/></svg>
+        <span id="mobileMuteLabel">{{mute}}</span>
+      </button>
+      <a class="mobile-settings" href="#settings">{{settings}}</a>
+      <dialog id="mobilePicker" aria-labelledby="mobilePickerTitle">
+        <div class="mobile-grabber" aria-hidden="true"></div>
+        <div class="mobile-picker-heading">
+          <h2 id="mobilePickerTitle"></h2>
+          <form method="dialog"><button type="submit" id="mobilePickerClose" aria-label="{{close}}">×</button></form>
+        </div>
+        <div id="mobileOptions"></div>
+      </dialog>
+    </section>
     <section class="card">
       <h2>{{main_zone}}</h2>
       <div class="row">
@@ -1130,7 +1316,7 @@ pre{background:#0a0e13;border:1px solid #222c38;border-radius:8px;padding:10px;f
   </div>
 </main>
 
-<div id="toast"></div>
+<div id="toast" role="status"></div>
 
 <script>
 {{language_script}}
@@ -1189,6 +1375,8 @@ async function cmd(c) {
 
 /* Tabs */
 function showTab(name) {
+  document.documentElement.dataset.tab = name;
+  if (name !== "main" && $("mobilePicker").open) $("mobilePicker").close();
   document.querySelectorAll(".tabpage").forEach((page) => {
     page.hidden = page.id !== "tab-" + name;
   });
@@ -1218,7 +1406,7 @@ function buildSources() {
     const b = document.createElement("button");
     b.textContent = label;
     b.dataset.code = code;
-    b.onclick = () => cmd("SLI" + code);
+    b.onclick = () => setInput(code);
     box.appendChild(b);
     sourceButtons.push(b);
   });
@@ -1269,6 +1457,111 @@ function renderListeningMode(s) {
   select.value = !nativeMode && fallbackModes[activeCode] ? activeCode : "";
 }
 
+/* Mobile panel */
+const mobilePicker = $("mobilePicker");
+let muteSending = false;
+
+function renderMobileMute(s, active) {
+  const muted = active && s.mute === "01";
+  $("mobilePanel").toggleAttribute("data-muted", muted);
+  $("mobileMuted").textContent = muted ? {{js:muted}} : "";
+  $("mobileMuteLabel").textContent = muted ? {{js:unmute}} : {{js:mute}};
+  $("mobileMute").disabled = muteSending || !active || !["00", "01"].includes(s.mute);
+}
+
+function renderMobile(s) {
+  const active = s.online && s.power === "01";
+  const status = $("mobileStatus");
+  status.dataset.status = active ? "on" : s.online && s.power === "00" ? "standby" : "";
+  const label = active ? {{js:powered_on}} : status.dataset.status === "standby" ? {{js:standby}}
+    : s.online ? {{js:online}} : {{js:offline}};
+  if (status.textContent !== label) status.textContent = label;
+  $("mobileModel").textContent = (s.model || "").replace(/^Onkyo\s*/i, "");
+  $("mobileSourceValue").textContent = active && s.input ? inputs[s.input] || s.input : "–";
+  $("mobileModeValue").textContent = active && $("modeTxt").textContent !== "-" ? $("modeTxt").textContent : "–";
+  $("mobileSource").disabled = !active;
+  $("mobileMode").disabled = !active;
+  const volumeAvailable = active && s.volume != null;
+  for (const id of ["mobileRange", "mobileDown", "mobileUp"]) $(id).disabled = !volumeAvailable;
+  if (!volumeAvailable) showMobileVolume(null);
+  renderMobileMute(s, active);
+  if (mobilePicker.open) {
+    if (!active || mobilePicker.dataset.profile !== $("selMode").dataset.profile) {
+      mobilePicker.close();
+    } else {
+      const current = mobilePicker.dataset.kind === "source" ? s.input : $("selMode").value;
+      for (const option of $("mobileOptions").children) {
+        if (option.dataset.code) markMobileOption(option, current);
+      }
+    }
+  }
+}
+
+function markMobileOption(option, current) {
+  const selected = option.dataset.code === current;
+  option.setAttribute("aria-pressed", String(selected));
+  option.lastElementChild.textContent = selected ? "✓" : "";
+}
+
+function openMobilePicker(kind) {
+  const source = kind === "source";
+  const select = $("selMode");
+  const current = source ? state.input : select.value;
+  const options = $("mobileOptions");
+  mobilePicker.dataset.kind = kind;
+  mobilePicker.dataset.profile = select.dataset.profile;
+  $("mobilePickerTitle").textContent = source ? {{js:input}} : {{js:listening_mode}};
+  options.replaceChildren();
+
+  function addOption(code, name) {
+    const option = document.createElement("button");
+    const label = document.createElement("span");
+    const mark = document.createElement("span");
+    option.type = "button";
+    option.className = "mobile-option";
+    option.dataset.code = code;
+    label.textContent = name;
+    mark.setAttribute("aria-hidden", "true");
+    option.append(label, mark);
+    markMobileOption(option, current);
+    option.onclick = () => {
+      mobilePicker.close();
+      if (source) return setInput(code);
+      return setListeningMode(code);
+    };
+    options.appendChild(option);
+  }
+
+  if (source) {
+    for (const [code, name] of inputItems) addOption(code, name);
+  } else {
+    for (const item of select.children) {
+      if (item.tagName === "OPTGROUP") {
+        const heading = document.createElement("h3");
+        heading.textContent = item.label;
+        options.appendChild(heading);
+        for (const option of item.children) addOption(option.value, option.textContent);
+      } else if (item.value && !item.disabled) {
+        addOption(item.value, item.textContent);
+      }
+    }
+  }
+  mobilePicker.showModal();
+  (options.querySelector('[aria-pressed="true"]') || $("mobilePickerClose")).focus();
+}
+
+$("mobileSource").onclick = () => openMobilePicker("source");
+$("mobileMode").onclick = () => openMobilePicker("mode");
+mobilePicker.onclick = (event) => {
+  if (event.target !== mobilePicker) return;
+  const rect = mobilePicker.getBoundingClientRect();
+  if (event.clientX < rect.left || event.clientX > rect.right
+      || event.clientY < rect.top || event.clientY > rect.bottom) mobilePicker.close();
+};
+window.addEventListener("resize", () => {
+  if (mobilePicker.open && !$("mobilePanel").getClientRects().length) mobilePicker.close();
+});
+
 function ago(ts) {
   if (!ts) return {{js:no_data}};
   const sec = Math.max(0, Math.round(Date.now() / 1000 - ts));
@@ -1299,9 +1592,9 @@ function render(s) {
   renderListeningMode(s);
   $("volTxt").textContent = s.volume != null ? s.volume : "-";
   if (!volumeDragging && volumeSending === null && volumePending === null) {
-    $("volBig").textContent = s.volume != null ? s.volume : "-";
-    $("volRange").value = s.volume != null ? s.volume : 0;
+    showVolume(s.volume);
   }
+  renderMobile(s);
   if (s.bass != null) { $("bass").value = s.bass; $("bassTxt").textContent = (s.bass > 0 ? "+" : "") + s.bass + " dB"; }
   if (s.treble != null) { $("treble").value = s.treble; $("trebleTxt").textContent = (s.treble > 0 ? "+" : "") + s.treble + " dB"; }
   if (s.sub_level != null) { $("sub").value = s.sub_level; $("subTxt").textContent = (s.sub_level > 0 ? "+" : "") + s.sub_level + " dB"; }
@@ -1425,19 +1718,51 @@ async function cast(f) {
 }
 
 /* Volume */
-$("volRange").addEventListener("input", (e) => {
-  volumeDragging = true;
-  $("volBig").textContent = e.target.value;
-  $("volTxt").textContent = e.target.value;
-  volumePending = e.target.value === volumeSending ? null : e.target.value;
+function showMobileVolume(value) {
+  $("mobileRange").value = value ?? 0;
+  $("mobileVolume").textContent = value ?? "–";
+  const style = $("mobilePanel").style;
+  style.setProperty("--level", (value ?? 0) + "%");
+  style.setProperty("--angle", (value ?? 0) * 2.72 + "deg");
+}
+
+function showVolume(value) {
+  $("volBig").textContent = value ?? "-";
+  $("volRange").value = value ?? 0;
+  showMobileVolume(value);
+}
+
+function queueVolume(value) {
+  showVolume(value);
+  $("volTxt").textContent = value;
+  volumePending = value === volumeSending ? null : value;
   if (!volumeTimer) volumeTimer = setTimeout(sendVolume, 110);
-});
-$("volRange").addEventListener("change", (e) => {
+}
+
+function finishVolumeEdit() {
   volumeDragging = false;
-  volumePending = e.target.value === volumeSending ? null : e.target.value;
-  sendVolume();
-});
-$("volRange").addEventListener("pointercancel", () => { volumeDragging = false; });
+  return sendVolume();
+}
+
+for (const id of ["volRange", "mobileRange"]) {
+  const range = $(id);
+  range.addEventListener("input", () => {
+    volumeDragging = true;
+    queueVolume(range.valueAsNumber);
+  });
+  range.addEventListener("change", finishVolumeEdit);
+  range.addEventListener("pointercancel", finishVolumeEdit);
+}
+
+function stepMobileVolume(delta) {
+  const range = $("mobileRange");
+  const current = range.valueAsNumber;
+  const next = Math.min(Number(range.max), Math.max(Number(range.min), current + delta));
+  if (next !== current) queueVolume(next);
+}
+
+$("mobileDown").onclick = () => stepMobileVolume(-1);
+$("mobileUp").onclick = () => stepMobileVolume(1);
 async function sendVolume() {
   clearTimeout(volumeTimer);
   volumeTimer = null;
@@ -1445,7 +1770,7 @@ async function sendVolume() {
   volumeSending = volumePending;
   volumePending = null;
   try {
-    await cmd("MVL" + HEX(Number(volumeSending)));
+    await cmd("MVL" + HEX(volumeSending));
   } finally {
     volumeSending = null;
     if (volumePending !== null) sendVolume();
@@ -1457,12 +1782,32 @@ $("btnStandby").onclick = () => cmd("PWR00");
 $("btnAllOff").onclick = () => cmd("PWRALL");
 $("volUp").onclick = () => cmd("MVLUP");
 $("volDown").onclick = () => cmd("MVLDOWN");
-$("btnMute").onclick = () => cmd(state.mute === "01" ? "AMT00" : "AMT01");
-$("selInput").onchange = (e) => cmd("SLI" + e.target.value);
-$("selMode").onchange = async (e) => {
-  const result = await cmd("LMD" + e.target.value);
-  if (!result.ok) renderListeningMode(state);
+function toggleMute() {
+  return cmd(state.mute === "01" ? "AMT00" : "AMT01");
+}
+$("btnMute").onclick = toggleMute;
+$("mobileMute").onclick = async () => {
+  muteSending = true;
+  $("mobileMute").disabled = true;
+  try {
+    const result = await toggleMute();
+    const confirmed = result.replies?.filter((reply) => /^AMT0[01]$/.test(reply)).at(-1);
+    if (confirmed) state.mute = confirmed.slice(3);
+  } finally {
+    muteSending = false;
+    renderMobileMute(state, state.online && state.power === "01");
+  }
 };
+function setInput(code) {
+  return cmd("SLI" + code);
+}
+async function setListeningMode(code) {
+  const result = await cmd("LMD" + code);
+  if (!result.ok) renderListeningMode(state);
+  return result;
+}
+$("selInput").onchange = (e) => setInput(e.target.value);
+$("selMode").onchange = (e) => setListeningMode(e.target.value);
 $("selHdmi").onchange = (e) => cmd("HDO" + e.target.value);
 $("btnCinema").onclick = () => cmd(state.cinema_filter === "01" ? "RAS00" : "RAS01");
 $("btnMusicOptimizer").onclick = () => cmd(state.music_optimizer === "01" ? "MOT00" : "MOT01");

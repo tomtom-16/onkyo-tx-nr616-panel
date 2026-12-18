@@ -24,7 +24,8 @@ function openPanel(page, responses) {
       replaceChildren() { this.children = []; },
       setAttribute(name, value) { this[name] = value; },
       toggleAttribute(name, value) { this[name] = value; },
-      focus() {},
+      focus() { this.focused = true; },
+      scrollIntoView() {},
       querySelector() { return this.children.find((child) => child["aria-pressed"] === "true"); },
       showModal() { this.open = true; },
       close() { this.open = false; },
@@ -101,7 +102,9 @@ async function main() {
   assert.equal(mobile("mobileRange").disabled, false);
 
   mobile("mobileSource").onclick();
-  assert.equal(mobile("mobileOptions").querySelector().dataset.code, "23");
+  const selectedSource = mobile("mobileOptions").querySelector();
+  assert.equal(selectedSource.dataset.code, "23");
+  assert(!selectedSource.focused);
   await mobile("mobileOptions").children.find((option) => option.dataset.code === "2B").onclick();
   assert.equal(mobile("mobilePicker").open, false);
   mobile("mobileMode").onclick();
@@ -135,12 +138,15 @@ async function main() {
   listen({ ...playing, power: "00" });
   assert.equal(mobile("mobilePicker").open, false);
   assert.equal(mobile("mobileStatus").textContent, "Veille");
+  assert.equal(mobile("mobileVolume").textContent, "");
   for (const id of ["mobileSource", "mobileMode", "mobileRange", "mobileUp", "mobileDown", "mobileMute"]) {
     assert.equal(mobile(id).disabled, true, id);
   }
   listen({ ...playing, online: false });
   assert.equal(mobile("mobileStatus").textContent, "Hors ligne");
-  assert.equal(mobile("mobileVolume").textContent, "–");
+  assert.equal(mobile("mobileVolume").textContent, "");
+  listen({ ...playing, volume: 0 });
+  assert.equal(mobile("mobileVolume").textContent, 0);
 
   const secondary = openPanel(cast, { "/api/stop": { transport: "STOPPED" } });
   const inlineAction = cast.match(/onclick="(control\('\/api\/stop'\))"/)[1];

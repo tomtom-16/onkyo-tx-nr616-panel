@@ -993,7 +993,7 @@ pre{background:#0a0e13;border:1px solid #222c38;border-radius:8px;padding:10px;f
     --vfd:#a5f4dd;--vfd-dim:#83b3a5;--amber:#ffce8d;
     --side-padding:clamp(16px,5vw,26px);
     display:grid;grid-template-columns:minmax(0,440px);
-    grid-template-rows:auto auto minmax(min-content,1fr) auto auto auto;
+    grid-template-rows:auto auto minmax(min-content,1fr) auto auto;
     justify-content:center;gap:clamp(6px,1.5dvh,14px);
     min-height:100vh;min-height:100dvh;
     padding:max(16px,env(safe-area-inset-top)) max(var(--side-padding),env(safe-area-inset-right))
@@ -1011,7 +1011,7 @@ pre{background:#0a0e13;border:1px solid #222c38;border-radius:8px;padding:10px;f
   .mobile-model,.mobile-caption,.mobile-value,#mobileVolume,#mobileMuted{font-family:ui-monospace,SFMono-Regular,Menlo,monospace}
   .mobile-model{margin-top:5px;color:var(--secondary);font-size:11px;letter-spacing:.13em}
   .mobile-model:empty{display:none}
-  #mobileStatus{display:flex;align-items:center;gap:8px;font-size:13px;text-align:right}
+  #mobileStatus{display:flex;align-items:center;gap:8px;margin-inline-start:auto;font-size:13px;text-align:right}
   #mobileStatus::before{content:"";flex:none;width:7px;height:7px;border-radius:50%;background:#a4afac}
   #mobileStatus[data-status="on"]::before{background:var(--vfd);box-shadow:0 0 11px #8df5d488}
   #mobileStatus[data-status="standby"]::before{background:var(--amber)}
@@ -1049,9 +1049,10 @@ pre{background:#0a0e13;border:1px solid #222c38;border-radius:8px;padding:10px;f
     box-shadow:inset 0 1px 1px #ffffff38,inset 0 -3px 8px #0008,0 12px 20px #0007;
   }
   #mobileVolume{color:var(--vfd);font-size:clamp(43px,15vw,65px);font-weight:450;line-height:1.03;letter-spacing:-.07em;padding-right:.07em}
+  #mobileVolume:empty{display:none}
   #mobileMuted{position:absolute;top:73%;color:var(--amber);font-size:10px;font-weight:650;letter-spacing:.12em;text-transform:uppercase}
   .mobile-adjust{display:grid;grid-template-columns:52px minmax(0,1fr) 52px;align-items:center;gap:14px}
-  #mobilePanel :is(.mobile-step,#mobileMute,#mobilePickerClose){
+  #mobilePanel :is(.mobile-step,#mobileMute,#mobilePickerClose,.mobile-settings){
     min-height:49px;border:1px solid var(--edge);border-radius:11px;
     background:linear-gradient(#292e2f,#212526);box-shadow:inset 0 1px 0 #ffffff12,0 2px 3px #0003;
   }
@@ -1066,7 +1067,9 @@ pre{background:#0a0e13;border:1px solid #222c38;border-radius:8px;padding:10px;f
   #mobilePanel #mobileMute{display:flex;align-items:center;justify-content:center;gap:9px;width:100%;font-weight:650}
   #mobilePanel[data-muted] #mobileMute{color:var(--amber);border-color:#936c3c;background:#392d22}
   #mobilePanel[data-muted] #mobileVolume{color:var(--vfd-dim)}
-  .mobile-settings{display:flex;justify-content:center;align-items:center;width:max-content;min-height:44px;margin-inline:auto;color:var(--secondary);text-underline-offset:3px}
+  #mobilePanel .mobile-settings{
+    display:grid;place-items:center;flex:none;width:44px;min-height:44px;color:var(--ink);
+  }
   #mobilePicker{
     position:fixed;inset:auto 0 0;width:min(440px,100%);max-width:100%;max-height:85dvh;margin:0 auto;
     padding:14px 18px max(18px,env(safe-area-inset-bottom));overflow:hidden;
@@ -1075,9 +1078,9 @@ pre{background:#0a0e13;border:1px solid #222c38;border-radius:8px;padding:10px;f
   }
   #mobilePicker[open]{display:flex;flex-direction:column}
   #mobilePicker::backdrop{background:#060909b8}
-  .mobile-grabber{flex:none;width:34px;height:4px;border-radius:5px;background:#657270;margin:0 auto 8px}
   .mobile-picker-heading{display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:12px}
   .mobile-picker-heading h2{margin:0;font-size:21px}
+  #mobilePickerTitle:focus{outline:none}
   #mobilePanel #mobilePickerClose{min-height:44px;width:44px;padding:0;font-size:23px}
   #mobileOptions{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;overflow:auto;overscroll-behavior:contain;padding:4px}
   #mobileOptions h3{grid-column:1/-1;margin:8px 0 0;color:var(--secondary);font-size:13px}
@@ -1101,8 +1104,8 @@ pre{background:#0a0e13;border:1px solid #222c38;border-radius:8px;padding:10px;f
       grid-template:
         "face dial" auto
         "display dial" minmax(min-content,1fr)
+        "display mute" auto
         "display adjust" auto
-        "settings mute" auto
         / repeat(2,minmax(0,350px));
       column-gap:clamp(12px,4vw,36px);
     }
@@ -1111,7 +1114,6 @@ pre{background:#0a0e13;border:1px solid #222c38;border-radius:8px;padding:10px;f
     .mobile-dial{grid-area:dial;width:min(100%,clamp(106px,41dvh,166px))}
     .mobile-adjust{grid-area:adjust}
     #mobileMute{grid-area:mute}
-    .mobile-settings{grid-area:settings}
   }
 }
 {{language_style}}
@@ -1144,6 +1146,9 @@ pre{background:#0a0e13;border:1px solid #222c38;border-radius:8px;padding:10px;f
       <div class="mobile-faceplate">
         <div><h1>ONKYO</h1><div class="mobile-model" id="mobileModel"></div></div>
         <span id="mobileStatus" role="status">{{connecting}}</span>
+        <a class="mobile-settings" href="#settings" aria-label="{{settings}}" title="{{settings}}">
+          <svg aria-hidden="true" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M4 6h5m4 0h7M4 12h1m4 0h11M4 18h9m4 0h3M11 4v4M7 10v4m8 2v4"/></svg>
+        </a>
       </div>
       <div class="mobile-display">
         <button type="button" class="mobile-display-row" id="mobileSource" aria-haspopup="dialog" disabled>
@@ -1158,24 +1163,22 @@ pre{background:#0a0e13;border:1px solid #222c38;border-radius:8px;padding:10px;f
       <div class="mobile-dial">
         <div class="mobile-dial-face">
           <label for="mobileRange" class="mobile-caption">{{volume}}</label>
-          <span id="mobileVolume">–</span>
+          <span id="mobileVolume"></span>
           <span id="mobileMuted"></span>
         </div>
-      </div>
-      <div class="mobile-adjust">
-        <button type="button" class="mobile-step" id="mobileDown" aria-label="{{volume_down}}" disabled>−</button>
-        <input type="range" id="mobileRange" min="0" max="100" step="1" value="0" disabled>
-        <button type="button" class="mobile-step" id="mobileUp" aria-label="{{volume_up}}" disabled>+</button>
       </div>
       <button type="button" id="mobileMute" disabled>
         <svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M11 5 6 9H3v6h3l5 4V5ZM16 9l5 6m0-6-5 6"/></svg>
         <span id="mobileMuteLabel">{{mute}}</span>
       </button>
-      <a class="mobile-settings" href="#settings">{{settings}}</a>
+      <div class="mobile-adjust">
+        <button type="button" class="mobile-step" id="mobileDown" aria-label="{{volume_down}}" disabled>−</button>
+        <input type="range" id="mobileRange" min="0" max="100" step="1" value="0" disabled>
+        <button type="button" class="mobile-step" id="mobileUp" aria-label="{{volume_up}}" disabled>+</button>
+      </div>
       <dialog id="mobilePicker" aria-labelledby="mobilePickerTitle">
-        <div class="mobile-grabber" aria-hidden="true"></div>
         <div class="mobile-picker-heading">
-          <h2 id="mobilePickerTitle"></h2>
+          <h2 id="mobilePickerTitle" tabindex="-1" autofocus></h2>
           <form method="dialog"><button type="submit" id="mobilePickerClose" aria-label="{{close}}">×</button></form>
         </div>
         <div id="mobileOptions"></div>
@@ -1547,7 +1550,7 @@ function openMobilePicker(kind) {
     }
   }
   mobilePicker.showModal();
-  (options.querySelector('[aria-pressed="true"]') || $("mobilePickerClose")).focus();
+  options.querySelector('[aria-pressed="true"]')?.scrollIntoView({ block: "nearest" });
 }
 
 $("mobileSource").onclick = () => openMobilePicker("source");
@@ -1720,7 +1723,7 @@ async function cast(f) {
 /* Volume */
 function showMobileVolume(value) {
   $("mobileRange").value = value ?? 0;
-  $("mobileVolume").textContent = value ?? "–";
+  $("mobileVolume").textContent = value ?? "";
   const style = $("mobilePanel").style;
   style.setProperty("--level", (value ?? 0) + "%");
   style.setProperty("--angle", (value ?? 0) * 2.72 + "deg");

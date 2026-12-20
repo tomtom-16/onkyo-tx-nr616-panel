@@ -76,10 +76,15 @@ function openPanel(page, responses) {
 
 async function main() {
   const { web, cast } = JSON.parse(fs.readFileSync(0, "utf8"));
+  let commandGate;
+  const audio = "HDMI 1,Dolby D +,48 kHz,5.1 ch,THX Cinema,7.1 ch,";
   const panel = openPanel(web, {
     "/api/discover": { ok: true, devices: [] },
     "/api/cast/stop": { ok: true },
-    "/api/command": ({ cmd }) => ({ ok: true, replies: [cmd] }),
+    "/api/command": async ({ cmd }) => {
+      await commandGate;
+      return { ok: true, replies: [cmd === "IFAQSTN" ? "IFA" + audio : cmd] };
+    },
   });
   await panel.document.getElementById("btnDiscover").onclick();
   await panel.document.getElementById("btnCastStop").onclick();
@@ -105,8 +110,13 @@ async function main() {
   const selectedSource = mobile("mobileOptions").querySelector();
   assert.equal(selectedSource.dataset.code, "23");
   assert(!selectedSource.focused);
-  await mobile("mobileOptions").children.find((option) => option.dataset.code === "2B").onclick();
+  const streamBox = mobile("mobileOptions").children.find((option) => option.dataset.code === "11");
+  assert.equal(streamBox.children[0].textContent, "STRM BOX");
+  await streamBox.onclick();
   assert.equal(mobile("mobilePicker").open, false);
+  listen({ ...playing, input: "11" });
+  assert.equal(mobile("mobileSourceValue").textContent, "STRM BOX");
+  assert.equal(mobile("inTxt").textContent, "STRM BOX");
   mobile("mobileMode").onclick();
   await mobile("mobileOptions").children.find((option) => option.dataset.code === "01").onclick();
   await mobile("mobileMute").onclick();
@@ -122,7 +132,7 @@ async function main() {
   mobile("mobileDown").onclick();
   await range.handlers.change();
   assert.deepEqual(panel.requests.slice(2).map((request) => [request.path, request.data.cmd]), [
-    ["/api/command", "SLI2B"],
+    ["/api/command", "SLI11"],
     ["/api/command", "LMD01"],
     ["/api/command", "AMT01"],
     ["/api/command", "AMT00"],
@@ -130,20 +140,101 @@ async function main() {
     ["/api/command", "MVL29"],
   ]);
 
-  listen({ ...playing, model: "TX-NR686", mode: "80", audio: "TV/CD,PCM,48 kHz,2,Dolby Atmos" });
+  listen({ ...playing, audio });
+  assert.equal(mobile("mobileAudioValue").textContent, "Dolby D + · 5.1 canaux · 48 kHz");
+  const refresh = mobile("mobileAudio").onclick();
+  assert.equal(mobile("mobileAudio").disabled, true);
+  assert.equal(mobile("mobileAudioValue").textContent, "Vérification…");
+  await refresh;
+  assert.equal(panel.requests.at(-1).data.cmd, "IFAQSTN");
+  assert.equal(mobile("mobileAudio").disabled, false);
+  listen({ ...playing, audio: "HDMI 1,N/A,-,N/A" });
+  assert.equal(mobile("mobileAudioValue").textContent, "aucun signal");
+
+  const beforeBurst = panel.requests.length;
+  let releaseCommand;
+  commandGate = new Promise((resolve) => { releaseCommand = resolve; });
+  const first = panel.document.getElementById("volUp").onclick();
+  const second = panel.document.getElementById("volDown").onclick();
+  await Promise.resolve();
+  assert.deepEqual(panel.requests.slice(beforeBurst).map((request) => request.data.cmd), ["MVLUP"]);
+  releaseCommand();
+  await Promise.all([first, second]);
+  assert.deepEqual(panel.requests.slice(beforeBurst).map((request) => request.data.cmd), ["MVLUP", "MVLDOWN"]);
+
+  listen(playing);
+  const beforeVolumeBurst = panel.requests.length;
+  commandGate = new Promise((resolve) => { releaseCommand = resolve; });
+  mobile("mobileUp").onclick();
+  const sendingVolume = range.handlers.change();
+  await Promise.resolve();
+  mobile("mobileUp").onclick();
+  mobile("mobileUp").onclick();
+  await range.handlers.change();
+  listen(playing);
+  assert.equal(mobile("mobileVolume").textContent, 37);
+  assert.deepEqual(panel.requests.slice(beforeVolumeBurst).map((request) => request.data.cmd), ["MVL23"]);
+  releaseCommand();
+  await sendingVolume;
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.deepEqual(panel.requests.slice(beforeVolumeBurst).map((request) => request.data.cmd), ["MVL23", "MVL25"]);
+
+  const sourceLists = ["sources", "selInput", "z2Input", "z3Input"];
+  function hasSource(id, code) {
+    return mobile(id).children.some((option) => (option.dataset.code ?? option.value) === code);
+  }
+  const playing686 = { ...playing, model: "Onkyo TX-NR686", mode: "80", audio: "TV/CD,PCM,48 kHz,2,Dolby Atmos" };
+  mobile("mobileSource").onclick();
+  for (const id of [...sourceLists, "mobileOptions"]) assert(hasSource(id, "00"), id);
+  listen(playing686);
+  assert.equal(mobile("mobilePicker").open, false);
+  mobile("mobileSource").onclick();
+  for (const id of [...sourceLists, "mobileOptions"]) {
+    assert(!hasSource(id, "00"), id);
+    assert(hasSource(id, "01"), id);
+    assert(hasSource(id, "11"), id);
+  }
+  mobile("mobilePicker").close();
   assert.equal(mobile("mobileModeValue").textContent, "Dolby Atmos");
   mobile("mobileMode").onclick();
   assert.equal(mobile("mobileOptions").querySelector(), undefined);
   assert(mobile("mobileOptions").children.some((option) => option.dataset.code === "42"));
   listen({ ...playing, power: "00" });
+  for (const id of sourceLists) assert(hasSource(id, "00"), id);
   assert.equal(mobile("mobilePicker").open, false);
   assert.equal(mobile("mobileStatus").textContent, "Veille");
+  assert.equal(mobile("mobilePower").dataset.status, "standby");
+  assert.equal(mobile("mobilePower")["aria-label"], "Allumer");
+  assert.equal(mobile("mobilePower").disabled, false);
   assert.equal(mobile("mobileVolume").textContent, "");
-  for (const id of ["mobileSource", "mobileMode", "mobileRange", "mobileUp", "mobileDown", "mobileMute"]) {
+  for (const id of ["mobileSource", "mobileMode", "mobileAudio", "mobileRange", "mobileUp", "mobileDown", "mobileMute"]) {
     assert.equal(mobile(id).disabled, true, id);
   }
+
+  let releasePower;
+  commandGate = new Promise((resolve) => { releasePower = resolve; });
+  const poweringOn = mobile("mobilePower").onclick();
+  listen({ ...playing, power: "00" });
+  assert.equal(mobile("mobilePower").disabled, true);
+  assert.equal(mobile("mobileStatus").textContent, "Veille");
+  const beforePowerOn = panel.requests.length;
+  mobile("mobilePower").onclick();
+  releasePower();
+  await poweringOn;
+  commandGate = undefined;
+  assert.deepEqual(panel.requests.slice(beforePowerOn).map((request) => request.data.cmd), ["PWR01"]);
+  assert.equal(mobile("mobileStatus").textContent, "Allumé");
+  assert.equal(mobile("mobilePower").dataset.status, "on");
+  assert.equal(mobile("mobilePower")["aria-label"], "Mettre en veille");
+  await mobile("mobilePower").onclick();
+  assert.equal(panel.requests.at(-1).data.cmd, "PWR00");
+  assert.equal(mobile("mobileStatus").textContent, "Veille");
+  assert.equal(mobile("mobilePower").disabled, false);
+
   listen({ ...playing, online: false });
   assert.equal(mobile("mobileStatus").textContent, "Hors ligne");
+  assert.equal(mobile("mobilePower").dataset.status, "");
+  assert.equal(mobile("mobilePower").disabled, true);
   assert.equal(mobile("mobileVolume").textContent, "");
   listen({ ...playing, volume: 0 });
   assert.equal(mobile("mobileVolume").textContent, 0);

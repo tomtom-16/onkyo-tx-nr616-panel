@@ -60,6 +60,11 @@ WEB_MESSAGES = {
     "control_panel": ("Control panel", "Panel sterowania", "Panneau de commande"),
     "input": ("Input", "Źródło", "Source"),
     "listening_mode": ("Listening mode", "Tryb odsłuchu", "Mode d’écoute"),
+    "audio_signal": ("Audio signal", "Sygnał audio", "Signal audio"),
+    "refresh_audio": ("Refresh audio signal info", "Odśwież informacje o sygnale audio",
+                      "Actualiser les infos du signal audio"),
+    "audio_one_channel": ("1 ch", "1 kan.", "1 canal"),
+    "audio_channels": ("{count} ch", "{count} kan.", "{count} canaux"),
     "active_mode": ("Active mode", "Aktywny tryb", "Mode actif"),
     "choose_mode": ("Choose a mode", "Wybierz tryb", "Choisir un mode"),
     "other_modes": ("Other modes", "Inne tryby", "Autres modes"),
@@ -72,6 +77,8 @@ WEB_MESSAGES = {
     "unmute": ("Unmute", "Włącz dźwięk", "Rétablir le son"),
     "muted": ("Muted", "Wyciszono", "Muet"),
     "powered_on": ("On", "Włączony", "Allumé"),
+    "turn_on": ("Turn on", "Włącz", "Allumer"),
+    "enter_standby": ("Put in standby", "Przełącz w tryb czuwania", "Mettre en veille"),
     "volume_down": ("Lower volume", "Zmniejsz głośność", "Baisser le volume"),
     "volume_up": ("Raise volume", "Zwiększ głośność", "Monter le volume"),
     "close": ("Close", "Zamknij", "Fermer"),
@@ -227,6 +234,11 @@ WEB_MESSAGES = {
         "Amplituner odrzucił {command}.",
         "L’ampli a refusé la commande {command}.",
     ),
+    "setting_mismatch": (
+        "The receiver reported {actual} after {command}.",
+        "Po komendzie {command} amplituner zgłosił {actual}.",
+        "L’ampli a renvoyé {actual} après la commande {command}.",
+    ),
     "no_reply": (
         "The receiver did not reply to {command}.",
         "Amplituner nie odpowiedział na komendę {command}.",
@@ -267,6 +279,7 @@ INPUTS = {
     "01": "CBL/SAT",
     "00": "STB/DVR",
     "02": "GAME",
+    "11": "STRM BOX",
     "05": "PC",
     "03": "AUX",
     "25": "AM",
@@ -667,7 +680,7 @@ class StateStore:
             for code, field in (("SLI", "input"), ("LMD", "mode")) if code in values
         )
         if "IFA" in values and has_current_context:
-            state["audio"] = None if values["IFA"] == "N/A" else values["IFA"]
+            state["audio"] = values["IFA"] if values["IFA"] not in ("", "N/A") else None
         elif any(state.get(field) != self.data.get(field) for field in ("input", "mode")):
             state["audio"] = None
 
@@ -710,17 +723,20 @@ class StateStore:
             self._apply(state, values)
             optimizer_values = values
             optimizer_changed_since_poll = False
+            audio_values = values
             for field, (value, stamp) in list(self.recent.items()):
                 if stamp > start:
+                    if field in ("audio", "power", "input", "mode"):
+                        audio_values = {}
                     if field == "music_optimizer":
                         optimizer_changed_since_poll = True
-                    else:
+                    elif field != "audio":
                         if field in MUSIC_OPTIMIZER_CONTEXT and state.get(field) != value:
                             optimizer_values = {}
                         state[field] = value
                 if time.monotonic() - stamp > 6:
                     self.recent.pop(field, None)
-            self._apply_audio(state, values)
+            self._apply_audio(state, audio_values)
             if optimizer_changed_since_poll and all(
                     state.get(field) == self.data.get(field) for field in MUSIC_OPTIMIZER_CONTEXT):
                 optimizer_values = {}
@@ -765,7 +781,8 @@ class StateStore:
             self._apply_music_optimizer(state, values)
             self.last_reply = time.monotonic()
             for code, field in (("PWR", "power"), ("MVL", "volume"), ("AMT", "mute"),
-                                ("SLI", "input"), ("LMD", "mode"), ("MOT", "music_optimizer")):
+                                ("SLI", "input"), ("LMD", "mode"), ("MOT", "music_optimizer"),
+                                ("IFA", "audio")):
                 if code in values and field in state:
                     self.recent[field] = (state[field], self.last_reply)
             self.failures = 0
@@ -837,20 +854,26 @@ class Handler(PanelHTTPHandler):
         if not re.fullmatch(r"[A-Z0-9]{3}[0-9A-Z+\-]{0,10}", command):
             raise WebError("invalid_command", WEB_MESSAGES)
         code, requested = command[:3], command[3:]
-        confirmation = {
-            "LMD": (r"[0-9A-F]{2}", "mode_unavailable"),
-            "MOT": (r"0[01]", "music_optimizer_unavailable"),
-            "MVL": (r"[0-9A-F]{2}", "volume_mismatch"),
+        setting_format = {
+            "PWR": r"0[01]", "AMT": r"0[01]", "MOT": r"0[01]", "RAS": r"0[01]",
+            "ZPW": r"0[01]", "ZMT": r"0[01]", "PW3": r"0[01]", "MT3": r"0[01]",
+            "MVL": r"[0-9A-F]{2}", "SLI": r"[0-9A-F]{2}", "LMD": r"[0-9A-F]{2}",
+            "HDO": r"[0-9A-F]{2}", "DIM": r"[0-9A-F]{2}", "DIF": r"[0-9A-F]{2}",
+            "SLZ": r"[0-9A-F]{2}", "SL3": r"[0-9A-F]{2}", "PRS": r"[0-9A-F]{2}",
+            "ZVL": r"[0-9A-F]{2}", "VL3": r"[0-9A-F]{2}", "TUN": r"[0-9]{5}",
+            "SWL": r"00|[+-][0-9A-F]", "CTL": r"00|[+-][0-9A-F]",
         }.get(code)
-        verify = confirmation and re.fullmatch(confirmation[0], requested)
+        verify = setting_format and re.fullmatch(setting_format, requested)
         link = STATE.cmd_link
         try:
             with link.lock:
                 replies = link.send(command)
                 matching = [item[3:] for item in replies if item.startswith(code)]
                 value = matching[-1] if matching else None
-                if verify and value != requested:
-                    latest = link.batch([code]).get(code) if link.sock is not None else None
+                # Some setters are silent when the value is already in effect.
+                # Confirm by reading back the setting, without resending the action.
+                if (verify and value != requested) or (requested == "QSTN" and value is None):
+                    latest = link.batch([code]).get(code)
                     if latest is not None:
                         value = latest
                         replies.append(code + value)
@@ -862,15 +885,16 @@ class Handler(PanelHTTPHandler):
         if value is None:
             raise WebError("no_reply", WEB_MESSAGES, command=command)
         if verify and value != requested:
-            pattern, key = confirmation
-            if value == "N/A" and code != "MVL":
-                raise WebError(key, WEB_MESSAGES, command=command)
-            if not re.fullmatch(pattern, value):
+            unavailable = {"LMD": "mode_unavailable", "MOT": "music_optimizer_unavailable"}
+            if code in unavailable and (value == "N/A" or re.fullmatch(setting_format, value)):
+                raise WebError(unavailable[code], WEB_MESSAGES, command=command)
+            if not re.fullmatch(setting_format, value):
                 key = "command_unavailable" if value == "N/A" else "no_reply"
                 raise WebError(key, WEB_MESSAGES, command=command)
             if code == "MVL":
-                raise WebError(key, WEB_MESSAGES, actual=int(value, 16), requested=int(requested, 16))
-            raise WebError(key, WEB_MESSAGES, command=command)
+                raise WebError("volume_mismatch", WEB_MESSAGES,
+                               actual=int(value, 16), requested=int(requested, 16))
+            raise WebError("setting_mismatch", WEB_MESSAGES, actual=value, command=command)
         if value == "N/A" and requested != "QSTN":
             raise WebError("command_unavailable", WEB_MESSAGES, command=command)
         return {"ok": True, "command": command, "replies": replies[-4:]}
@@ -1006,15 +1030,12 @@ pre{background:#0a0e13;border:1px solid #222c38;border-radius:8px;padding:10px;f
   #mobilePanel button{font:inherit;color:inherit}
   #mobilePanel :is(button,input,a):focus-visible{outline:2px solid var(--vfd);outline-offset:3px}
   #mobilePanel button:disabled{opacity:.55;cursor:default}
-  .mobile-faceplate{display:flex;align-items:center;justify-content:space-between;gap:12px;margin-inline:1px}
+  .mobile-faceplate{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-inline:1px}
   .mobile-faceplate h1{color:#e0e5e4;font-size:30px;font-weight:850;line-height:1;letter-spacing:-.075em}
   .mobile-model,.mobile-caption,.mobile-value,#mobileVolume,#mobileMuted{font-family:ui-monospace,SFMono-Regular,Menlo,monospace}
   .mobile-model{margin-top:5px;color:var(--secondary);font-size:11px;letter-spacing:.13em}
   .mobile-model:empty{display:none}
-  #mobileStatus{display:flex;align-items:center;gap:8px;margin-inline-start:auto;font-size:13px;text-align:right}
-  #mobileStatus::before{content:"";flex:none;width:7px;height:7px;border-radius:50%;background:#a4afac}
-  #mobileStatus[data-status="on"]::before{background:var(--vfd);box-shadow:0 0 11px #8df5d488}
-  #mobileStatus[data-status="standby"]::before{background:var(--amber)}
+  #mobileStatus{position:absolute;width:1px;height:1px;padding:0;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
   .mobile-display{
     overflow:hidden;border:1px solid #35413f;border-radius:14px;
     background:radial-gradient(ellipse at 34% 60%,#122a25,#0b1816 70%);
@@ -1031,6 +1052,8 @@ pre{background:#0a0e13;border:1px solid #222c38;border-radius:8px;padding:10px;f
   .mobile-display .mobile-caption{color:var(--vfd-dim)}
   .mobile-value{color:var(--vfd);font-size:clamp(17px,5vw,23px);font-weight:500;line-height:1.2;overflow-wrap:anywhere}
   .mobile-chevron{flex:none;width:8px;height:8px;margin-right:3px;border:solid var(--vfd-dim);border-width:0 1.5px 1.5px 0;transform:rotate(45deg)}
+  #mobileAudioValue{font-size:clamp(13px,3.8vw,16px)}
+  .mobile-refresh{color:var(--vfd-dim);font-size:23px}
   .mobile-dial{
     position:relative;display:grid;place-items:center;place-self:center;
     width:min(100%,clamp(120px,30dvh,250px));aspect-ratio:1;
@@ -1052,7 +1075,7 @@ pre{background:#0a0e13;border:1px solid #222c38;border-radius:8px;padding:10px;f
   #mobileVolume:empty{display:none}
   #mobileMuted{position:absolute;top:73%;color:var(--amber);font-size:10px;font-weight:650;letter-spacing:.12em;text-transform:uppercase}
   .mobile-adjust{display:grid;grid-template-columns:52px minmax(0,1fr) 52px;align-items:center;gap:14px}
-  #mobilePanel :is(.mobile-step,#mobileMute,#mobilePickerClose,.mobile-settings){
+  #mobilePanel :is(.mobile-step,#mobileMute,#mobilePickerClose,#mobilePower,.mobile-settings){
     min-height:49px;border:1px solid var(--edge);border-radius:11px;
     background:linear-gradient(#292e2f,#212526);box-shadow:inset 0 1px 0 #ffffff12,0 2px 3px #0003;
   }
@@ -1067,9 +1090,15 @@ pre{background:#0a0e13;border:1px solid #222c38;border-radius:8px;padding:10px;f
   #mobilePanel #mobileMute{display:flex;align-items:center;justify-content:center;gap:9px;width:100%;font-weight:650}
   #mobilePanel[data-muted] #mobileMute{color:var(--amber);border-color:#936c3c;background:#392d22}
   #mobilePanel[data-muted] #mobileVolume{color:var(--vfd-dim)}
-  #mobilePanel .mobile-settings{
-    display:grid;place-items:center;flex:none;width:44px;min-height:44px;color:var(--ink);
+  #mobilePanel :is(#mobilePower,.mobile-settings){
+    display:grid;place-items:center;flex:none;width:44px;min-height:44px;padding:0;color:var(--ink);
   }
+  #mobilePower{position:relative;margin-inline-start:auto}
+  #mobilePower::after{content:"";position:absolute;inset-block-start:5px;inset-inline-end:5px;width:7px;height:7px;border-radius:50%;background:#a4afac}
+  #mobilePower[data-status="on"]::after{background:var(--vfd);box-shadow:0 0 11px #8df5d488}
+  #mobilePower[data-status="standby"]::after{background:var(--amber)}
+  .mobile-power-icon{position:relative;width:17px;height:17px;border:2px solid currentColor;border-top-color:transparent;border-radius:50%}
+  .mobile-power-icon::before{content:"";position:absolute;top:-3px;left:calc(50% - 1px);width:2px;height:9px;border-radius:1px;background:currentColor}
   #mobilePicker{
     position:fixed;inset:auto 0 0;width:min(440px,100%);max-width:100%;max-height:85dvh;margin:0 auto;
     padding:14px 18px max(18px,env(safe-area-inset-bottom));overflow:hidden;
@@ -1146,6 +1175,9 @@ pre{background:#0a0e13;border:1px solid #222c38;border-radius:8px;padding:10px;f
       <div class="mobile-faceplate">
         <div><h1>ONKYO</h1><div class="mobile-model" id="mobileModel"></div></div>
         <span id="mobileStatus" role="status">{{connecting}}</span>
+        <button type="button" id="mobilePower" aria-label="{{power}}" aria-describedby="mobileStatus" disabled>
+          <span class="mobile-power-icon" aria-hidden="true"></span>
+        </button>
         <a class="mobile-settings" href="#settings" aria-label="{{settings}}" title="{{settings}}">
           <svg aria-hidden="true" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M4 6h5m4 0h7M4 12h1m4 0h11M4 18h9m4 0h3M11 4v4M7 10v4m8 2v4"/></svg>
         </a>
@@ -1158,6 +1190,10 @@ pre{background:#0a0e13;border:1px solid #222c38;border-radius:8px;padding:10px;f
         <button type="button" class="mobile-display-row" id="mobileMode" aria-haspopup="dialog" disabled>
           <span><span class="mobile-caption">{{listening_mode}}</span><strong class="mobile-value" id="mobileModeValue">–</strong></span>
           <span class="mobile-chevron" aria-hidden="true"></span>
+        </button>
+        <button type="button" class="mobile-display-row" id="mobileAudio" title="{{refresh_audio}}" disabled>
+          <span><span class="mobile-caption">{{audio_signal}}</span><strong class="mobile-value" id="mobileAudioValue" aria-live="polite">–</strong></span>
+          <span class="mobile-refresh" aria-hidden="true">↻</span>
         </button>
       </div>
       <div class="mobile-dial">
@@ -1370,10 +1406,21 @@ async function post(path, payload = {}) {
   }) || { ok: false };
 }
 
-async function cmd(c) {
-  const result = await post("/api/command", { cmd: c });
-  load();
+let receiverQueue = Promise.resolve();
+let receiverRevision = 0;
+function receiverAction(path, payload) {
+  const result = receiverQueue.then(async () => {
+    const response = await post(path, payload);
+    receiverRevision++;
+    load();
+    return response;
+  });
+  receiverQueue = result.catch(() => {});
   return result;
+}
+
+function cmd(c) {
+  return receiverAction("/api/command", { cmd: c });
 }
 
 /* Tabs */
@@ -1403,9 +1450,9 @@ window.addEventListener("hashchange", () => {
 let sourceButtons = [];
 function buildSources() {
   const box = $("sources");
-  box.innerHTML = "";
+  box.replaceChildren();
   sourceButtons = [];
-  Object.entries(inputs).forEach(([code, label]) => {
+  inputItems.forEach(([code, label]) => {
     const b = document.createElement("button");
     b.textContent = label;
     b.dataset.code = code;
@@ -1415,15 +1462,16 @@ function buildSources() {
   });
 }
 
+const selectItems = new WeakMap();
 function fillSelect(el, items, current) {
   const want = current === undefined ? el.value : current;
-  if (el.dataset.built !== "1") {
-    el.innerHTML = "";
+  if (selectItems.get(el) !== items) {
+    el.replaceChildren();
     for (const [value, label] of items) {
       const o = document.createElement("option");
       o.value = value; o.textContent = label; el.appendChild(o);
     }
-    el.dataset.built = "1";
+    selectItems.set(el, items);
   }
   if (want !== undefined && want !== null) { el.value = String(want).toUpperCase(); }
 }
@@ -1462,7 +1510,24 @@ function renderListeningMode(s) {
 
 /* Mobile panel */
 const mobilePicker = $("mobilePicker");
+let powerSending = false;
 let muteSending = false;
+let audioRefreshing = false;
+
+function renderMobileAudio(s, active) {
+  const [, format, rate, channels] = (s.audio || "").split(",").map((part) => {
+    const value = part.trim();
+    return /^(?:N\/A|-+)$/i.test(value) ? "" : value;
+  });
+  const count = channels?.replace(/\s*ch\.?$/i, "");
+  const channelLabel = count === "1" ? {{js:audio_one_channel}}
+    : count ? {{js:audio_channels}}.replace("{count}", count) : "";
+  const details = [format, channelLabel, rate].filter(Boolean).join(" · ");
+  const label = !active ? "–" : audioRefreshing ? {{js:checking}} : details || {{js:no_signal}};
+  const value = $("mobileAudioValue");
+  if (value.textContent !== label) value.textContent = label;
+  $("mobileAudio").disabled = !active || audioRefreshing;
+}
 
 function renderMobileMute(s, active) {
   const muted = active && s.mute === "01";
@@ -1474,16 +1539,21 @@ function renderMobileMute(s, active) {
 
 function renderMobile(s) {
   const active = s.online && s.power === "01";
+  const standby = s.online && s.power === "00";
+  const power = $("mobilePower");
+  power.dataset.status = active ? "on" : standby ? "standby" : "";
   const status = $("mobileStatus");
-  status.dataset.status = active ? "on" : s.online && s.power === "00" ? "standby" : "";
-  const label = active ? {{js:powered_on}} : status.dataset.status === "standby" ? {{js:standby}}
+  const label = active ? {{js:powered_on}} : standby ? {{js:standby}}
     : s.online ? {{js:online}} : {{js:offline}};
   if (status.textContent !== label) status.textContent = label;
+  power.disabled = powerSending || !(active || standby);
+  power.setAttribute("aria-label", active ? {{js:enter_standby}} : standby ? {{js:turn_on}} : {{js:power}});
   $("mobileModel").textContent = (s.model || "").replace(/^Onkyo\s*/i, "");
   $("mobileSourceValue").textContent = active && s.input ? inputs[s.input] || s.input : "–";
   $("mobileModeValue").textContent = active && $("modeTxt").textContent !== "-" ? $("modeTxt").textContent : "–";
   $("mobileSource").disabled = !active;
   $("mobileMode").disabled = !active;
+  renderMobileAudio(s, active);
   const volumeAvailable = active && s.volume != null;
   for (const id of ["mobileRange", "mobileDown", "mobileUp"]) $(id).disabled = !volumeAvailable;
   if (!volumeAvailable) showMobileVolume(null);
@@ -1555,6 +1625,16 @@ function openMobilePicker(kind) {
 
 $("mobileSource").onclick = () => openMobilePicker("source");
 $("mobileMode").onclick = () => openMobilePicker("mode");
+$("mobileAudio").onclick = async () => {
+  audioRefreshing = true;
+  renderMobileAudio(state, true);
+  try {
+    await cmd("IFAQSTN");
+  } finally {
+    audioRefreshing = false;
+    renderMobileAudio(state, state.online && state.power === "01");
+  }
+};
 mobilePicker.onclick = (event) => {
   if (event.target !== mobilePicker) return;
   const rect = mobilePicker.getBoundingClientRect();
@@ -1576,6 +1656,12 @@ function ago(ts) {
 function render(s) {
   state = s;
   const model = s.model;
+  const is686 = /\bTX-NR686\b/i.test(model || "");
+  const sources = is686 ? inputItems686 : defaultInputItems;
+  if (inputItems !== sources) {
+    inputItems = sources;
+    buildSources();
+  }
   const name = !model ? "Onkyo" : /^Onkyo\b/i.test(model) ? model : "Onkyo " + model;
   $("receiverTitle").textContent = name;
   document.title = name + " - " + {{js:control_panel}};
@@ -1593,7 +1679,6 @@ function render(s) {
   if (!hostTyping) $("hostInput").value = s.host || "";
   $("inTxt").textContent = s.input ? (inputs[s.input] || s.input) : "-";
   renderListeningMode(s);
-  $("volTxt").textContent = s.volume != null ? s.volume : "-";
   if (!volumeDragging && volumeSending === null && volumePending === null) {
     showVolume(s.volume);
   }
@@ -1607,7 +1692,7 @@ function render(s) {
   const musicOptimizer = $("btnMusicOptimizer");
   const optimizerKnown = ["00", "01"].includes(s.music_optimizer);
   const optimizerOn = s.music_optimizer === "01";
-  musicOptimizer.hidden = !optimizerKnown && !/\bTX-NR686\b/i.test(model || "");
+  musicOptimizer.hidden = !optimizerKnown && !is686;
   musicOptimizer.disabled = !online || s.power !== "01" || !optimizerKnown;
   musicOptimizer.classList.toggle("on", optimizerOn && !musicOptimizer.disabled);
   musicOptimizer.setAttribute("aria-pressed", String(optimizerOn && !musicOptimizer.disabled));
@@ -1699,7 +1784,9 @@ async function load() {
   loading = true;
   try {
     if (!document.hidden) {
+      const revision = receiverRevision;
       const snapshot = await api("/api/state", {}, true);
+      if (revision !== receiverRevision) return;
       if (snapshot && typeof snapshot.online === "boolean") {
         render(snapshot);
       } else {
@@ -1731,13 +1818,13 @@ function showMobileVolume(value) {
 
 function showVolume(value) {
   $("volBig").textContent = value ?? "-";
+  $("volTxt").textContent = value ?? "-";
   $("volRange").value = value ?? 0;
   showMobileVolume(value);
 }
 
 function queueVolume(value) {
   showVolume(value);
-  $("volTxt").textContent = value;
   volumePending = value === volumeSending ? null : value;
   if (!volumeTimer) volumeTimer = setTimeout(sendVolume, 110);
 }
@@ -1783,6 +1870,20 @@ async function sendVolume() {
 $("btnOn").onclick = () => cmd("PWR01");
 $("btnStandby").onclick = () => cmd("PWR00");
 $("btnAllOff").onclick = () => cmd("PWRALL");
+$("mobilePower").onclick = async () => {
+  const button = $("mobilePower");
+  if (button.disabled) return;
+  const power = state.power === "01" ? "00" : "01";
+  powerSending = true;
+  button.disabled = true;
+  try {
+    const result = await cmd("PWR" + power);
+    if (result.ok) render({ ...state, power, audio: null });
+  } finally {
+    powerSending = false;
+    renderMobile(state);
+  }
+};
 $("volUp").onclick = () => cmd("MVLUP");
 $("volDown").onclick = () => cmd("MVLDOWN");
 function toggleMute() {
@@ -1851,9 +1952,8 @@ $("btnCastUrl").onclick = async () => {
 };
 $("btnCastStop").onclick = async () => { await post("/api/cast/stop"); load(); };
 $("btnRaw").onclick = async () => {
-  const r = await post("/api/command", { cmd: $("rawCmd").value.trim() });
+  const r = await cmd($("rawCmd").value.trim());
   $("rawOut").textContent = JSON.stringify(r, null, 1);
-  load();
 };
 $("rawCmd").addEventListener("keydown", (e) => { if (e.key === "Enter") $("btnRaw").click(); });
 
@@ -1863,8 +1963,8 @@ $("hostInput").addEventListener("blur", () => { hostTyping = false; });
 $("btnConnect").onclick = async () => {
   const host = $("hostInput").value.trim();
   if (!host) return;
-  const r = await post("/api/host", { host: host });
-  if (r.ok) { hostTyping = false; toast({{js:host_set}} + ": " + r.host, true); load(); }
+  const r = await receiverAction("/api/host", { host });
+  if (r.ok) { hostTyping = false; toast({{js:host_set}} + ": " + r.host, true); }
 };
 $("btnDiscover").onclick = async () => {
   $("discoverInfo").textContent = {{js:searching}};
@@ -1884,8 +1984,8 @@ $("btnDiscover").onclick = async () => {
     b.textContent = d.ip === r.current ? {{js:current}} : {{js:use}};
     b.disabled = d.ip === r.current;
     b.onclick = async () => {
-      const h = await post("/api/host", { host: d.ip });
-      if (h.ok) { toast({{js:host_changed}} + ": " + d.ip, true); load(); }
+      const h = await receiverAction("/api/host", { host: d.ip });
+      if (h.ok) toast({{js:host_changed}} + ": " + d.ip, true);
     };
     row.appendChild(left); row.appendChild(b); box.appendChild(row);
   });
@@ -1894,7 +1994,9 @@ $("btnDiscover").onclick = async () => {
 
 const inputs = "__INPUTS__";
 const modes = "__MODES__";
-const inputItems = Object.entries(inputs);
+const defaultInputItems = Object.entries(inputs);
+const inputItems686 = defaultInputItems.filter(([code]) => code !== "00");
+let inputItems = defaultInputItems;
 const modeItems = Object.entries(modes);
 const modeItems686 = __MODES_686__;
 const otherModeItems686 = __OTHER_MODES_686__;

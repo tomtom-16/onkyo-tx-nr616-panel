@@ -207,6 +207,7 @@ class LiveEiscp:
         self.frames = EiscpFrames()
         self.lock = threading.RLock()
         self.retired = False
+        self.last_write = 0
 
     def _connect(self):
         if self.retired:
@@ -242,6 +243,16 @@ class LiveEiscp:
         self.close()
         return None
 
+    def _pace(self, spacing):
+        delay = self.last_write + spacing - time.monotonic()
+        if delay > 0:
+            time.sleep(delay)
+
+    def _write(self, command):
+        self.sock.settimeout(0.35)
+        self.sock.sendall(eiscp_packet(command))
+        self.last_write = time.monotonic()
+
     def listen(self, seconds=0.5):
         with self.lock:
             self._connect()
@@ -260,11 +271,10 @@ class LiveEiscp:
             pending = set(codes)
             for _attempt in range(2):
                 try:
-                    self.sock.settimeout(0.35)
                     for code in codes:
                         if code in pending:
-                            self.sock.sendall(eiscp_packet(code + "QSTN"))
-                            time.sleep(0.04)
+                            self._pace(0.04)
+                            self._write(code + "QSTN")
                 except OSError:
                     self.close()
                     return result
@@ -298,14 +308,14 @@ class LiveEiscp:
             return
         self.close()
 
-    def send(self, command, wait=0.8):
+    def send(self, command, wait=1.2):
         with self.lock:
+            self._pace(0.12)
             if self.sock is not None:
                 self._discard_command_backlog()
             self._connect()
             try:
-                self.sock.settimeout(0.35)
-                self.sock.sendall(eiscp_packet(command))
+                self._write(command)
             except OSError:
                 self.close()
                 raise

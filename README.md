@@ -44,7 +44,7 @@ Protocol notes: [docs/PROTOCOL.md](docs/PROTOCOL.md).
 **Zakładka „Główne"**
 - ON / STANDBY / All OFF, mute
 - głośność 0–100 (suwak reaguje natychmiast + krok ±)
-- **kafle źródeł** (tylko realne wejścia modelu: BD/DVD, CBL/SAT, STB/DVR, GAME, PC, AUX, AM, FM, TV/CD, NET, USB)
+- **kafle źródeł** (BD/DVD, CBL/SAT, STB/DVR, GAME, STRM BOX, PC, AUX, AM, FM, TV/CD, NET, USB; dostępność zależy od modelu)
 - „Teraz gra": format, kanały, tryb nasłuchu, Cinema Filter
 - **Cast DLNA**: pliki z folderu (także z podkatalogów, np. `Artysta/Album/utwór.flac`)
   + dowolny URL strumienia

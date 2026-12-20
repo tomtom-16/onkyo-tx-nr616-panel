@@ -87,12 +87,63 @@ class PanelTests(unittest.TestCase):
 
     def test_reported_volume_wins_and_mismatch_is_reported(self):
         state = self.store()
-        with patch.object(web, "STATE", state), patch.object(state.cmd_link, "send", return_value=["MVL18"]):
+        with patch.object(web, "STATE", state), \
+                patch.object(state.cmd_link, "send", return_value=["MVL18"]), \
+                patch.object(state.cmd_link, "batch", return_value={"MVL": "18"}):
             response, body = request(web.Handler, "/api/command?lang=fr", method="POST",
                                      body=b'{"cmd":"MVL20"}')
         self.assertEqual(response.status, 400)
         self.assertFalse(json.loads(body)["ok"])
         self.assertEqual(state.snapshot()["volume"], 24)
+
+    def test_silent_setting_is_verified_without_resending_it(self):
+        state = self.store()
+        with patch.object(web, "STATE", state), \
+                patch.object(state.cmd_link, "send", return_value=[]) as send, \
+                patch.object(state.cmd_link, "batch", return_value={"SLI": "23"}) as batch:
+            response, body = request(web.Handler, "/api/command", method="POST",
+                                     body=b'{"cmd":"SLI23"}')
+        self.assertEqual(response.status, 200)
+        self.assertEqual(json.loads(body)["replies"], ["SLI23"])
+        self.assertEqual(state.snapshot()["input"], "23")
+        send.assert_called_once_with("SLI23")
+        batch.assert_called_once_with(["SLI"])
+
+    def test_relative_command_is_not_replayed_when_silent(self):
+        state = self.store()
+        with patch.object(web, "STATE", state), \
+                patch.object(state.cmd_link, "send", return_value=[]) as send, \
+                patch.object(state.cmd_link, "batch") as batch:
+            response, _ = request(web.Handler, "/api/command", method="POST",
+                                  body=b'{"cmd":"MVLUP"}')
+        self.assertEqual(response.status, 400)
+        send.assert_called_once_with("MVLUP")
+        batch.assert_not_called()
+
+    def test_audio_refresh_is_not_overwritten_by_poll_already_in_progress(self):
+        state = self.store()
+        state.patch(["PWR01", "SLI23"], command_link=state.cmd_link)
+        audio = "HDMI 1,Dolby D +,48 kHz,5.1 ch,THX Cinema,7.1 ch,"
+
+        def poll(_seconds):
+            with patch.object(web, "STATE", state), \
+                    patch.object(state.cmd_link, "send", return_value=[]) as send, \
+                    patch.object(state.cmd_link, "batch", return_value={"IFA": audio}) as batch:
+                response, body = request(web.Handler, "/api/command", method="POST",
+                                         body=b'{"cmd":"IFAQSTN"}')
+            self.assertEqual(response.status, 200)
+            self.assertEqual(json.loads(body)["replies"], ["IFA" + audio])
+            send.assert_called_once_with("IFAQSTN")
+            batch.assert_called_once_with(["IFA"])
+            return ["IFATV/CD,PCM,44.1 kHz,2 ch,Stereo,2 ch,"]
+
+        state.cycle = 1
+        state.link.sock = Mock()
+        with patch.object(state.link, "listen", side_effect=poll):
+            state._build()
+        self.assertEqual(state.snapshot()["audio"], audio)
+        state.patch(["IFAN/A"], command_link=state.cmd_link)
+        self.assertIsNone(state.snapshot()["audio"])
 
     def test_old_command_and_cast_cannot_write_after_host_change(self):
         state = self.store()

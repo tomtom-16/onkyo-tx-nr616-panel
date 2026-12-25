@@ -1448,6 +1448,10 @@ window.addEventListener("hashchange", () => {
 
 /* Sources */
 let sourceButtons = [];
+function inputLabel(code) {
+  return inputItems.find(([value]) => value === code)?.[1] || code;
+}
+
 function buildSources() {
   const box = $("sources");
   box.replaceChildren();
@@ -1549,7 +1553,7 @@ function renderMobile(s) {
   power.disabled = powerSending || !(active || standby);
   power.setAttribute("aria-label", active ? {{js:enter_standby}} : standby ? {{js:turn_on}} : {{js:power}});
   $("mobileModel").textContent = (s.model || "").replace(/^Onkyo\s*/i, "");
-  $("mobileSourceValue").textContent = active && s.input ? inputs[s.input] || s.input : "–";
+  $("mobileSourceValue").textContent = active && s.input ? inputLabel(s.input) : "–";
   $("mobileModeValue").textContent = active && $("modeTxt").textContent !== "-" ? $("modeTxt").textContent : "–";
   $("mobileSource").disabled = !active;
   $("mobileMode").disabled = !active;
@@ -1677,7 +1681,7 @@ function render(s) {
     : {{js:offline}};
   $("hostChip").textContent = s.host || "-";
   if (!hostTyping) $("hostInput").value = s.host || "";
-  $("inTxt").textContent = s.input ? (inputs[s.input] || s.input) : "-";
+  $("inTxt").textContent = s.input ? inputLabel(s.input) : "-";
   renderListeningMode(s);
   if (!volumeDragging && volumeSending === null && volumePending === null) {
     showVolume(s.volume);
@@ -1995,7 +1999,11 @@ $("btnDiscover").onclick = async () => {
 const inputs = "__INPUTS__";
 const modes = "__MODES__";
 const defaultInputItems = Object.entries(inputs);
-const inputItems686 = defaultInputItems.filter(([code]) => code !== "00");
+const inputItems686 = defaultInputItems.flatMap(([code, label]) => {
+  if (code === "00") return [];
+  if (code === "23") return [["12", "TV"], ["23", "CD"]];
+  return [[code, label]];
+});
 let inputItems = defaultInputItems;
 const modeItems = Object.entries(modes);
 const modeItems686 = __MODES_686__;

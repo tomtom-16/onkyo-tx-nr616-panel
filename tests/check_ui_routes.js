@@ -16,7 +16,14 @@ function openPanel(page, responses) {
       value: "",
       get valueAsNumber() { return Number(this.value); },
       get lastElementChild() { return this.children.at(-1); },
-      classList: { toggle() {} },
+      classList: {
+        classes: new Set(),
+        toggle(name, active) {
+          if (active) this.classes.add(name);
+          else this.classes.delete(name);
+        },
+        contains(name) { return this.classes.has(name); },
+      },
       addEventListener(name, handler) { this.handlers[name] = handler; },
       appendChild(child) { this.children.push(child); },
       append(...children) { this.children.push(...children); },
@@ -180,27 +187,49 @@ async function main() {
   assert.deepEqual(panel.requests.slice(beforeVolumeBurst).map((request) => request.data.cmd), ["MVL23", "MVL25"]);
 
   const sourceLists = ["sources", "selInput", "z2Input", "z3Input"];
-  function hasSource(id, code) {
-    return mobile(id).children.some((option) => (option.dataset.code ?? option.value) === code);
+  function sourceOption(id, code) {
+    return mobile(id).children.find((option) => (option.dataset.code ?? option.value) === code);
   }
-  const playing686 = { ...playing, model: "Onkyo TX-NR686", mode: "80", audio: "TV/CD,PCM,48 kHz,2,Dolby Atmos" };
-  mobile("mobileSource").onclick();
-  for (const id of [...sourceLists, "mobileOptions"]) assert(hasSource(id, "00"), id);
-  listen(playing686);
-  assert.equal(mobile("mobilePicker").open, false);
+  const playing686 = { ...playing, model: "Onkyo TX-NR686", input: "12", mode: "80", audio: "TV,PCM,48 kHz,2,Dolby Atmos" };
   mobile("mobileSource").onclick();
   for (const id of [...sourceLists, "mobileOptions"]) {
-    assert(!hasSource(id, "00"), id);
-    assert(hasSource(id, "01"), id);
-    assert(hasSource(id, "11"), id);
+    assert(sourceOption(id, "00"), id);
+    assert(!sourceOption(id, "12"), id);
+    const cd = sourceOption(id, "23");
+    assert.equal(cd.children[0]?.textContent ?? cd.textContent, "TV/CD", id);
   }
-  mobile("mobilePicker").close();
+  listen(playing686);
+  assert.equal(mobile("mobilePicker").open, false);
+  assert.equal(mobile("inTxt").textContent, "TV");
+  assert.equal(mobile("mobileSourceValue").textContent, "TV");
+  assert(sourceOption("sources", "12").classList.contains("on"));
+  assert(!sourceOption("sources", "23").classList.contains("on"));
+  mobile("mobileSource").onclick();
+  assert.equal(mobile("mobileOptions").querySelector().dataset.code, "12");
+  for (const id of [...sourceLists, "mobileOptions"]) {
+    assert(!sourceOption(id, "00"), id);
+    assert(sourceOption(id, "01"), id);
+    assert(sourceOption(id, "11"), id);
+    const tv = sourceOption(id, "12");
+    const cd = sourceOption(id, "23");
+    assert.equal(tv.children[0]?.textContent ?? tv.textContent, "TV", id);
+    assert.equal(cd.children[0]?.textContent ?? cd.textContent, "CD", id);
+  }
+  await sourceOption("mobileOptions", "23").onclick();
+  assert.equal(panel.requests.at(-1).data.cmd, "SLI23");
+  listen({ ...playing686, input: "23" });
+  assert.equal(mobile("inTxt").textContent, "CD");
+  assert.equal(mobile("mobileSourceValue").textContent, "CD");
+  assert(sourceOption("sources", "23").classList.contains("on"));
+  assert(!sourceOption("sources", "12").classList.contains("on"));
+  await sourceOption("sources", "12").onclick();
+  assert.equal(panel.requests.at(-1).data.cmd, "SLI12");
   assert.equal(mobile("mobileModeValue").textContent, "Dolby Atmos");
   mobile("mobileMode").onclick();
   assert.equal(mobile("mobileOptions").querySelector(), undefined);
   assert(mobile("mobileOptions").children.some((option) => option.dataset.code === "42"));
   listen({ ...playing, power: "00" });
-  for (const id of sourceLists) assert(hasSource(id, "00"), id);
+  for (const id of sourceLists) assert(sourceOption(id, "00"), id);
   assert.equal(mobile("mobilePicker").open, false);
   assert.equal(mobile("mobileStatus").textContent, "Veille");
   assert.equal(mobile("mobilePower").dataset.status, "standby");
